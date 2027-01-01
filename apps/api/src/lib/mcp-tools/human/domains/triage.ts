@@ -684,7 +684,7 @@ export async function humanApprovalList(args: { status?: string; limit?: number 
       .filter((row) => row.approval_status === 'pending' && row.approval_tier !== 'auto')
       .map((row) => row.id);
     if (pendingIds.length > 0) {
-      await ensureFallbackActionApprovers({ id: ctx.user_id, org_id: ctx.org_id }, pendingIds);
+      await ensureFallbackActionApprovers(contentViewer(ctx), pendingIds);
     }
   }
   // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size),
@@ -697,7 +697,7 @@ export async function humanApprovalGet(args: { action_id?: string }, ctx: HumanT
   if (!args.action_id) return errorResult('action_id is required');
   const own = await ownApproval(ctx, args.action_id);
   if (own && own.approval_status === 'pending' && own.approval_tier !== 'auto') {
-    await ensureFallbackActionApprovers({ id: ctx.user_id, org_id: ctx.org_id }, [own.id]);
+    await ensureFallbackActionApprovers(contentViewer(ctx), [own.id]);
   }
   const [row] = await withContentVisible(contentViewer(ctx), own ? [own] : []);
   return row ? textResult({ ...redactActionContent(documentTextParamsForViewer(row, ctx.user_id)), url: '/inbox?lane=needs_you' }) : errorResult('Approval not found');

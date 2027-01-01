@@ -34,6 +34,8 @@ export type FallbackViewer = {
 
 export type WriteTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+class IncompleteAssignment extends Error {}
+
 /** Fast pre-check: members and guests never trigger fallback assignment. */
 export function mayTriggerFallbackAssignment(viewer: Pick<FallbackViewer, 'role'>): boolean {
   return viewer.role == null || viewer.role === 'owner' || viewer.role === 'admin';
@@ -47,7 +49,7 @@ export async function withFallbackSnapshot<T>(run: (tx: WriteTx, assign: boolean
     try {
       return await db.transaction((tx) => run(tx, true), { isolationLevel: 'repeatable read' });
     } catch (error) {
-      let conflict = isDeadlock(error);
+      let conflict = error instanceof IncompleteAssignment || isDeadlock(error);
       for (let cause = error, depth = 0; cause instanceof Error && depth < 4; cause = cause.cause, depth++) {
         if ('code' in cause && cause.code === '40001') conflict = true;
       }
@@ -78,8 +80,7 @@ function withoutActiveAsker(requester: SQL) {
 /**
  * Evaluates which actions in `candidateIds` are eligible for all-or-nothing
  * fallback assignment across `adminIds` (all active human owners/admins of
- * `orgId`, including `viewerId`, which is already known to have no existing
- * `agent_action_approvers` row for these candidates).
+ * `orgId`, including the viewer). A former assignee can still have a row.
  *
  * Split into two batched statements (review gate first, then target
  * readability) so PostgreSQL never plans both rule families in one statement.
@@ -98,8 +99,7 @@ async function selectEligibleFallbackActionIds(
   if (!scope) return [];
 
   // Statement 1: non-personal, no active human owner/admin/member asker, no
-  // existing active eligible assignee (enforced inside `reviewableActionSql`
-  // because the caller is in `adminIds` and has no existing approver row), and
+  // existing assignment to a reviewer we would insert, and
   // EVERY active human owner/admin passes `reviewableActionSql`.
   const gateResult = await tx.execute(sql`
     SELECT ${agentActions.id} AS id
@@ -110,6 +110,11 @@ async function selectEligibleFallbackActionIds(
       AND ${agentActions.approval_status} = 'pending'
       AND ${inArray(agentActions.approval_tier, ['quick', 'full'])}
       AND ${agentActions.action} <> 'edit_document'
+      AND NOT EXISTS (
+        SELECT 1 FROM ${agentActionApprovers} assigned_admin
+        WHERE assigned_admin.org_id = ${orgId} AND assigned_admin.action_id = ${agentActions.id}
+          AND assigned_admin.user_id = ANY(${sql.param([...adminIds])}::text[])
+      )
       AND NOT EXISTS (
         SELECT 1 FROM agent_employees fallback_agent
         WHERE fallback_agent.org_id = ${agentActions.org_id}
@@ -154,7 +159,13 @@ async function selectEligibleFallbackActionIds(
   `);
 
   const eligible = (targetResult.rows as Array<{ id: string }>).map((row) => row.id);
-  if (eligible.length && scope.knowledge) {
+  if (!eligible.length) return [];
+  // Always lock in membership, action, page order. Only rows we will
+  // assign need to wait for a concurrent decision.
+  await tx.select({ id: agentActions.id }).from(agentActions)
+    .where(and(eq(agentActions.org_id, orgId), inArray(agentActions.id, eligible)))
+    .orderBy(asc(agentActions.id)).for('share');
+  if (scope.knowledge) {
     // Changing a page's readers updates that page and its log together.
     // Lock the named pages before assigning. A concurrent change since
     // the history check invalidates this repeatable-read snapshot.
@@ -179,11 +190,13 @@ export function fallbackCandidateSql(viewer: FallbackViewer) {
     // Skip the normal case before locking or planning the full gate.
     sql`(${agentActions.agent_employee_id} IS NOT NULL OR ${withoutActiveAsker(actionRequesterIdSql(undefined, 'defty'))})`,
     ne(agentActions.action, 'edit_document'),
+    // The unique key is (action_id, user_id), irrespective of workspace.
+    // Even a mismatched legacy row blocks assignment of this workspace's
+    // action. Never use it to grant access or change it.
     sql`NOT EXISTS (
-      SELECT 1 FROM ${agentActionApprovers} self_ap
-      WHERE self_ap.action_id = ${agentActions.id}
-        AND self_ap.org_id = ${agentActions.org_id}
-        AND self_ap.user_id = ${viewer.id}
+      SELECT 1 FROM ${agentActionApprovers} prior
+      WHERE prior.action_id = ${agentActions.id}
+        AND (prior.org_id <> ${agentActions.org_id} OR prior.user_id = ${viewer.id})
     )`,
   )}, false)`;
 }
@@ -233,19 +246,17 @@ export async function ensureFallbackActionApprovers(
   const eligibleIds = await selectEligibleFallbackActionIds(tx, viewer.org_id, adminIds, preFiltered.map((row) => row.id));
   if (eligibleIds.length === 0) return;
 
-  // Only rows we will assign need to wait for a concurrent decision. A
-  // change to an unrelated row must not replace the page's first snapshot.
-  await tx.select({ id: agentActions.id }).from(agentActions)
-    .where(and(eq(agentActions.org_id, viewer.org_id), inArray(agentActions.id, eligibleIds)))
-    .orderBy(asc(agentActions.id)).for('share');
-
   // Use two array parameters even when there are many administrators.
-  await tx.execute(sql`
+  const inserted = await tx.execute(sql`
     INSERT INTO ${agentActionApprovers} (id, org_id, action_id, user_id)
     SELECT gen_random_uuid()::text, ${viewer.org_id}, a.id, u.id
     FROM unnest(${sql.param(eligibleIds)}::text[]) a(id)
     CROSS JOIN unnest(${sql.param(adminIds)}::text[]) u(id)
     ORDER BY a.id, u.id
     ON CONFLICT (action_id, user_id) DO NOTHING
+    RETURNING 1
   `);
+  // A partial set would narrow the next read to only the winners. Roll
+  // back the entire snapshot and re-read even when every insert lost.
+  if (inserted.rows.length !== eligibleIds.length * adminIds.length) throw new IncompleteAssignment();
 }

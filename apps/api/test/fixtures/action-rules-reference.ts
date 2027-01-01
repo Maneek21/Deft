@@ -120,7 +120,7 @@ export function actionContentVisibleSql(
         AND held.key IN ('task_id', 'origin_task_id') AND jsonb_typeof(held.value) <> 'string')`;
   // A matched employee citation needs a readable room even for a reviewer.
   // A scalar lookup returns NULL for an unknown message, which adds no room.
-  const citationRoom = sql`COALESCE((SELECT ${readableSpaceSql(userId, sql.raw('citation.space_id'), sql.raw('citation.org_id'))}
+  const citationRoom = sql`COALESCE((SELECT COALESCE(${readableSpaceSql(userId, sql.raw('citation.space_id'), sql.raw('citation.org_id'))}, false)
     FROM messages citation
     WHERE citation.id = ${agentActions.params}#>>'{source_message_id}'
       AND citation.org_id = ${agentActions.org_id}

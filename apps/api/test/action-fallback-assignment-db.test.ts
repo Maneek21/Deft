@@ -969,6 +969,55 @@ test('a decision, changed page readers and competing assignments between eligibi
       assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
     } finally { clearTimeout(timer); }
   });
+  for (const surface of ['Home', 'agent-activity', 'Inbox'] as const) {
+    await t.test(`both reviewers get the full request on their first simultaneous ${surface} read`, async () => {
+      const title = 'Concurrent ' + surface;
+      const id = await insertAction({ user_id: people.leaver.id, params: { title } });
+      attempts = 0;
+      let release!: () => void;
+      const ready = new Promise<void>((resolve) => { release = resolve; });
+      const timer = setTimeout(release, 10000);
+      try {
+        intervene = async (n) => { if (n === 2) release(); await ready; };
+        await Promise.all([owner, admin].map(async (actor) => {
+          const res = surface === 'Inbox' ? await appFor(inboxRoutes, actor).request('/?kind=pending_approval')
+            : await appFor(dashboardRoutes, actor).request(surface === 'Home' ? '/' : '/agent-activity');
+          assert.equal(res.status, 200);
+          const body = await res.json() as any;
+          const row = surface === 'Inbox' ? body.items.find((i: any) => i.approval?.action_id === id)?.approval
+            : (surface === 'Home' ? body.agent_activity : body).find((a: any) => a.id === id);
+          assert.ok(row);
+          // Home's summary omits params for everyone.
+          if (surface === 'Home') assert.equal(row.viewer_can_review, true);
+          else assert.equal(row.params?.title, title);
+          assert.equal(row.content_redacted, undefined);
+        }));
+        assert.equal(attempts, 2);
+        assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
+      } finally { clearTimeout(timer); }
+    });
+  }
+  for (const priorOrg of [mixedOrgId, orgId]) {
+    const reason = priorOrg === orgId ? 'an existing admin' : 'a mismatched workspace';
+    await t.test(`${reason} blocks the whole set on the first attempt`, async () => {
+      const id = await insertAction({ user_id: people.leaver.id });
+      const priorUser = priorOrg === orgId ? admin.id : owner.id;
+      await q('INSERT INTO agent_action_approvers(id,org_id,action_id,user_id) VALUES($1,$2,$3,$4)',
+        [randomUUID(), priorOrg, id, priorUser]);
+      const { withFallbackSnapshot } = await import('../src/lib/action-fallback-approvers.js');
+      let reads = 0;
+      attempts = 0;
+      await withFallbackSnapshot(async (tx, assign) => {
+        reads++;
+        assert.ok(assign);
+        await ensureFallbackActionApprovers(owner, [id], tx);
+      });
+      assert.equal(reads, 1);
+      assert.equal(attempts, 0);
+      const rows = await q('SELECT org_id,user_id FROM agent_action_approvers WHERE action_id=$1', [id]);
+      assert.deepEqual(rows.rows, [{ org_id: priorOrg, user_id: priorUser }]);
+    });
+  }
   await t.test('a page still answers when every assignment attempt conflicts', async () => {
     const id = await insertAction({ user_id: people.leaver.id });
     attempts = 0;
@@ -979,6 +1028,30 @@ test('a decision, changed page readers and competing assignments between eligibi
     assert.equal(attempts, DEADLOCK_ATTEMPTS);
     assert.deepEqual(await approversOf(id), []);
   });
+});
+
+test('an incomplete insert rolls back even the successful rows before re-reading', { skip }, async (t) => {
+  const { withFallbackSnapshot, ensureFallbackActionApprovers } = await import('../src/lib/action-fallback-approvers.js');
+  const original = pg.Client.prototype.query;
+  let keep = 0;
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
+    const result = Reflect.apply(original, this, args);
+    if (!text?.includes('INSERT INTO "agent_action_approvers"') || !text.includes('RETURNING 1')) return result;
+    return result.then((answer: any) => ({ ...answer, rows: answer.rows.slice(0, keep) }));
+  });
+  for (const count of [0, 1]) {
+    const id = await insertAction({ user_id: people.leaver.id });
+    let reads = 0;
+    await withFallbackSnapshot(async (tx, assign) => {
+      assert.ok(assign);
+      assert.deepEqual(await approversOf(id), []);
+      keep = ++reads === 1 ? count : 2;
+      await ensureFallbackActionApprovers(mainActor('owner'), [id], tx);
+    });
+    assert.equal(reads, 2);
+    assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
+  }
 });
 
 test('Attention backfills an untouched request without assigning anyone on a badge read', { skip }, async () => {
