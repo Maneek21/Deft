@@ -680,6 +680,7 @@ type TaskTableCursorRow = {
   updated_at: Date | string;
   group_cursor_value: string | number | null;
   name_cursor_values: Array<string | null> | null;
+  estimation_cursor_value?: string | null;
 };
 
 /** The sort keys that are names in lower case. PostgreSQL gives their cursor values: JavaScript lowers some letters differently. */
@@ -696,8 +697,8 @@ function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey, keys: Ta
     case 'priority': return ({ p0: 0, p1: 1, p2: 2, p3: 3 } as const)[task.priority];
     case 'start_date': return task.start_date ? new Date(task.start_date).toISOString() : null;
     case 'due_date': return task.due_date ? new Date(task.due_date).toISOString() : null;
-    case 'estimation': return task.estimation == null ? null : String(task.estimation);
     case 'updated_at': return new Date(task.updated_at).toISOString();
+    case 'estimation': return task.estimation_cursor_value ?? null;
     case 'title': case 'assignee': case 'labels': case 'project':
       return task.name_cursor_values?.[nameKeys(keys).indexOf(key)] ?? null;
   }
@@ -760,6 +761,7 @@ taskRoutes.get('/table', async (c) => {
     const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), query.mine && query.personId === null ? topLevelTaskForSql(user.id, user.org_id) : isNull(tasks.parent_task_id)];
     const keys = tableOrderKeys(query);
     const names = nameKeys(keys);
+    const sizeKey = keys.find((key) => key.field === 'estimation');
     const cursorSignature = JSON.stringify({
       projectId: query.projectId,
       mine: query.mine,
@@ -775,8 +777,8 @@ taskRoutes.get('/table', async (c) => {
       // Due-date groups and filters depend on the viewer's day, so a cursor
       // from another timezone (or from before midnight) is not reused.
       days: query.group?.field === 'due_date' || query.due ? days : null,
-      // Estimation cursors carry stored text; invalidate only older estimation cursors.
-      ...(keys.some((key) => key.field === 'estimation') ? { estimationText: true } : {}),
+      // Estimation cursors carry size-ranked keys; invalidate only older estimation cursors.
+      ...(sizeKey ? { estimationOrder: 'size_v1' } : {}),
     });
     const cursorValues = decodedCursor?.values ?? null;
     if (decodedCursor && decodedCursor.signature !== cursorSignature) {
@@ -825,6 +827,8 @@ taskRoutes.get('/table', async (c) => {
       group_cursor_value: query.group
         ? sql<string | number | null>`${tableOrderExpression({ ...query.group, group: true }, days)}`
         : sql<string | number | null>`null`,
+      // Select the exact ORDER BY expression so PostgreSQL can reuse it for the cursor.
+      ...(sizeKey ? { estimation_cursor_value: sql<string | null>`${tableOrderExpression(sizeKey, days)}` } : {}),
       name_cursor_values: names.length
         ? sql<Array<string | null>>`array[${sql.join(names.map((key) => tableOrderExpression(key, days)), sql`, `)}]::text[]`
         : sql<null>`null`,
@@ -889,7 +893,7 @@ taskRoutes.get('/table', async (c) => {
       subtask_done_count: subtaskMap.get(task.id)?.done ?? 0,
     }));
     const last = enriched.at(-1);
-    const data = await withoutHiddenParents(enriched.map(({ group_cursor_value: _group, name_cursor_values: _names, ...task }) => task), user.org_id, user.id);
+    const data = await withoutHiddenParents(enriched.map(({ group_cursor_value: _group, name_cursor_values: _names, estimation_cursor_value: _size, ...task }) => task), user.org_id, user.id);
     return c.json({
       data,
       total: countRow?.total ?? 0,
@@ -3170,6 +3174,7 @@ taskRoutes.post('/:id/duplicate', async (c) => {
         description: original.description,
         status: 'backlog',
         priority: original.priority,
+        estimation: original.estimation,
         assignee_id: original.assignee_id ? sql`case when ${personalWorkAllowedSql({
           kind: 'seat', orgId: user.org_id, actor: user.id, userId: original.assignee_id,
         })} then ${original.assignee_id}::text else null end` : null,

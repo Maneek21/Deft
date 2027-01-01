@@ -27,6 +27,7 @@
     "./rich-text": "./src/rich-text.ts",
     "./task-place": "./src/task-place.ts",
     "./task-refs": "./src/task-refs.ts",
+    "./task-sizes": "./src/task-sizes.ts",
     "./task-view-config": "./src/task-view-config.ts",
     "./project-health": "./src/project-health.ts"
   },

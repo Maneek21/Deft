@@ -58,3 +58,71 @@ test('grouped by due date, a finished or cancelled task is under Earlier, not Ov
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   assert.ok(html.indexOf('Task dropped') < html.indexOf('>Overdue'));
 });
+
+test('local table fallback sorts sizes XS..XL, puts legacy words after known sizes in both directions, honors nulls, and breaks ties stably', () => {
+  const rows = [
+    { id: 't-xl', number: 1, title: 'Row xl', estimation: 'XL' },
+    { id: 't-2', number: 2, title: 'Row 2', estimation: '2' },
+    { id: 't-none-1', number: 3, title: 'Row none 1', estimation: null },
+    { id: 't-s', number: 4, title: 'Row s', estimation: 's' },
+    { id: 't-02', number: 5, title: 'Row 02', estimation: '02' },
+    { id: 't-m-upper', number: 6, title: 'Row M', estimation: 'M' },
+    { id: 't-xs', number: 7, title: 'Row xs', estimation: 'xs' },
+    { id: 't-l', number: 8, title: 'Row l', estimation: 'l' },
+    { id: 't-alpha', number: 9, title: 'Row alpha', estimation: 'alpha' },
+    { id: 't-m-lower', number: 10, title: 'Row m', estimation: 'm' },
+    { id: 't-none-2', number: 11, title: 'Row none 2', estimation: null },
+  ].map((item) => ({ ...task(item.id), ...item }));
+
+  const renderedTitles = (sort: Array<{ field: 'estimation' | 'number'; direction: 'asc' | 'desc'; nulls: 'first' | 'last' }>) => {
+    const html = renderToStaticMarkup(createElement(TaskTable, {
+      tasks: rows,
+      projectPrefix: 'BCN',
+      onTaskClick: () => {},
+      onTaskPatch: async () => true,
+      members: [],
+      availableLabels: [],
+      selectedTaskId: null,
+      viewConfig: { ...DEFAULT_TASK_VIEW_CONFIG, view: 'table', sort },
+      onViewConfigChange: () => {},
+    }));
+    const options = /aria-label="Estimate for Row M"[^>]*>(.*?)<\/select>/.exec(html)?.[1];
+    assert.match(options ?? '', /<option value="m" selected="">M<\/option>/, 'stored M selects the M option');
+    const legacy = /aria-label="Estimate for Row 02"[^>]*>(.*?)<\/select>/.exec(html)?.[1];
+    assert.match(legacy ?? '', /<option value="02" disabled="" selected="">02<\/option>/, 'legacy estimate is shown without adding a new size');
+    return [...html.matchAll(/aria-label="Estimate for ([^"]+)"/g)].map((m) => m[1]);
+  };
+
+  assert.deepEqual(
+    renderedTitles([
+      { field: 'estimation', direction: 'asc', nulls: 'last' },
+      { field: 'number', direction: 'asc', nulls: 'last' },
+    ]),
+    ['Row xs', 'Row s', 'Row M', 'Row m', 'Row l', 'Row xl', 'Row 02', 'Row 2', 'Row alpha', 'Row none 1', 'Row none 2'],
+    'asc:last',
+  );
+  assert.deepEqual(
+    renderedTitles([
+      { field: 'estimation', direction: 'desc', nulls: 'last' },
+      { field: 'number', direction: 'asc', nulls: 'last' },
+    ]),
+    ['Row xl', 'Row l', 'Row M', 'Row m', 'Row s', 'Row xs', 'Row alpha', 'Row 2', 'Row 02', 'Row none 1', 'Row none 2'],
+    'desc:last',
+  );
+  assert.deepEqual(
+    renderedTitles([
+      { field: 'estimation', direction: 'asc', nulls: 'first' },
+      { field: 'number', direction: 'desc', nulls: 'last' },
+    ]),
+    ['Row none 2', 'Row none 1', 'Row xs', 'Row s', 'Row m', 'Row M', 'Row l', 'Row xl', 'Row 02', 'Row 2', 'Row alpha'],
+    'asc:first with secondary number desc',
+  );
+  assert.deepEqual(
+    renderedTitles([
+      { field: 'estimation', direction: 'desc', nulls: 'first' },
+      { field: 'number', direction: 'asc', nulls: 'last' },
+    ]),
+    ['Row none 1', 'Row none 2', 'Row xl', 'Row l', 'Row M', 'Row m', 'Row s', 'Row xs', 'Row alpha', 'Row 2', 'Row 02'],
+    'desc:first',
+  );
+});

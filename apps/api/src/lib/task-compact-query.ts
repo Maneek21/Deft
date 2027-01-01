@@ -2,6 +2,7 @@ import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { and, asc, desc, eq, gte, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { labels, projects, taskAssignees, taskLabels, tasks, users } from '@deft/db/schema';
 import { db } from './db.js';
+import { estimationOrderSql } from './task-table-sql.js';
 import { nameOrderSql } from './name-order.js';
 import { calendarDayInZone, dueDaySql, openTaskSql, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import { visibleTaskCondition } from './task-visibility.js';
@@ -41,7 +42,6 @@ function orderExpression(field: string): SQL {
     case 'assignee': return sql`lower(${users.name})`;
     case 'start_date': return sql`${tasks.start_date}`;
     case 'due_date': return sql`${tasks.due_date}`;
-    case 'estimation': return sql`${tasks.estimation}`;
     case 'project': return sql`lower(${projects.name})`;
     default: return sql`${tasks.updated_at}`;
   }
@@ -100,6 +100,9 @@ export async function queryCompactTasks(
 
   const sortField = SORT_FIELDS.has(input.sort?.field ?? '') ? input.sort!.field! : 'updated_at';
   const direction = input.sort?.direction === 'asc' ? asc : desc;
+  const order = sortField === 'estimation'
+    ? sql`${direction(estimationOrderSql(input.sort?.direction ?? 'desc'))} nulls last`
+    : direction(orderExpression(sortField));
   const rows = await db.select({
     id: tasks.id,
     task_key: sql<string>`${projects.prefix} || '-' || ${tasks.number}`,
@@ -119,7 +122,7 @@ export async function queryCompactTasks(
     .innerJoin(projects, eq(tasks.project_id, projects.id))
     .leftJoin(users, eq(tasks.assignee_id, users.id))
     .where(and(...conditions))
-    .orderBy(direction(orderExpression(sortField)), asc(tasks.id))
+    .orderBy(order, asc(tasks.id))
     .limit(Math.min(Math.max(1, input.limit ?? 20), 100));
 
   const labelRows = rows.length
