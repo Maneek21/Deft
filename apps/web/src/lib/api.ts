@@ -82,7 +82,7 @@ function sendToLoginAfterExpiry(session: string | null): Promise<void> | undefin
 // A burst of concurrent 401 responses must only trigger ONE refresh call.
 // Subsequent callers await the same in-flight promise and share the result,
 // as long as they are of the same session (`of`: its refresh token).
-let _refresh: { of: string | null; promise: Promise<string | null> } | null = null;
+let _refresh: { of: string | null; access: string | null; promise: Promise<string | null> } | null = null;
 const RATE_LIMITED = Symbol('refresh-rate-limited');
 
 /** The server could not establish session status; this is not a logout. */
@@ -354,7 +354,7 @@ export async function refreshAccessToken(): Promise<string | null> {
   // Another tab may hold the lock while it waits out a 429: say so now, not
   // only once this tab gets the lock.
   if (sharedRefreshNotBefore() > Date.now()) announceWaiting();
-  const mine = { of: observedRefresh, promise: locks ? locks.request('deft-web-session-refresh', rotate) : rotate() };
+  const mine = { of: observedRefresh, access: readStoredAccessToken(), promise: locks ? locks.request('deft-web-session-refresh', rotate) : rotate() };
   _refresh = mine;
   try {
     return await mine.promise;
@@ -701,6 +701,21 @@ class ApiClient {
 
 export const api = new ApiClient();
 
+/** A refusal belongs only to the sign-in that asked. Another tab may have renewed it meanwhile. */
+async function renewForFile(session: string): Promise<string | null> {
+  const renewal = refreshAccessToken();
+  // A parallel upload may have joined an earlier renewal. Compare both tokens
+  // from its start, even if another window has only written the new access token.
+  const attempt = _refresh;
+  const fresh = await renewal;
+  if (!fresh && attempt && attempt.of === readStoredRefreshToken()
+    && attempt.access === readStoredAccessToken() && !hasStoredSessionChanged(session)) {
+    api.clearTokens({ keepDrafts: true });
+    await sendToLoginAfterExpiry(session);
+  }
+  return fresh;
+}
+
 /** What sendFile answers: the HTTP status (0 when the request never completed) and the parsed JSON body, if any. */
 export type SentFile = { status: number; body: unknown; aborted: boolean };
 
@@ -714,6 +729,8 @@ export type SentFile = { status: number; body: unknown; aborted: boolean };
 export async function sendFile(path: string, file: Blob, options: {
   headers?: Record<string, string>; onProgress?: (sent: number, total: number) => void; signal?: AbortSignal;
 } = {}): Promise<SentFile> {
+  const cancelled = { status: 0, body: null, aborted: true };
+  if (options.signal?.aborted) return cancelled;
   if (isLeavingForLogin()) return { status: 401, body: null, aborted: false };
   const attempt = (token: string) => new Promise<SentFile>((resolve) => {
     const xhr = new XMLHttpRequest();
@@ -739,16 +756,15 @@ export async function sendFile(path: string, file: Blob, options: {
     xhr.send(file);
   });
   // A failed renewal must reach the caller before any file bytes are sent or retried.
-  const cancelled = { status: 0, body: null, aborted: true };
-  if (options.signal?.aborted) return cancelled;
   try {
     let token = readStoredAccessToken();
-    if (!token && readStoredRefreshToken()) token = await refreshAccessToken();
+    const refresh = readStoredRefreshToken();
+    if (!token && refresh) token = await renewForFile(refresh);
     if (options.signal?.aborted) return cancelled;
     if (!token || isLeavingForLogin()) return { status: 401, body: null, aborted: false };
     const first = await attempt(token);
     if (first.status !== 401 || first.aborted || hasStoredSessionChanged(token)) return first;
-    const fresh = await refreshAccessToken();
+    const fresh = await renewForFile(token);
     if (options.signal?.aborted) return cancelled;
     if (!fresh || !isSameWebSession(token, fresh) || isLeavingForLogin()) return first;
     return attempt(fresh);
