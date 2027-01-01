@@ -212,8 +212,8 @@ export function visibleAgentActionSourceSql(options?: {
  * (an agent's own reads). For a person it is true when:
  *  - they are the requester;
  *  - they hold an approver assignment and review the action
- *    (`assignedReviewerSql`), and read the rooms it came from, as the approve
- *    and reject routes ask: an assigned admin keeps what it needs to decide;
+ *    (`assignedReviewerSql`), and can read its source rooms and any message
+ *    an employee cites, even when only its params name the message;
  *  - the action is an App Run release or record-mirror nomination, which
  *    owners/admins approve by their own path;
  *  - otherwise, they read the action's rooms (including the plan's rooms
@@ -327,6 +327,14 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
   const sinceReaders = scope && !scope.knowledge ? sql`NOT ${actionNamesWikiSql()}` : actionSinceWikiReadersSql(orgId ?? sql`${agentActions.org_id}`);
   const planTasks = scope && !scope.plans ? sql`${agentActions.plan_id} IS NULL` : planTasksReadableSql(userId);
   const personal = personalAgentActionSql({ userId });
+  // An assignment permits a decision. Reading a cited message still requires
+  // access to its room, even when the employee kept the citation only in params.
+  const citation = citedMessage();
+  const citationReadable = scope && !scope.targets.has('message') ? sql`${citation} IS NULL` : sql`(
+    ${citation} IS NULL OR NOT EXISTS (
+      SELECT 1 FROM messages cited WHERE cited.org_id = ${agentActions.org_id} AND cited.id = ${citation}
+        AND NOT COALESCE(${readableSpaceSql(userId, sql.raw('cited.space_id'), sql.raw('cited.org_id'))}, false)
+    ))`;
   // An update made from a guest's message repeats the whole page, which the guest may not read.
   const pageOfGuest = isGuestRole(role) ? sql`(NOT (${isCapture} AND ${agentActions.action} = 'wiki_update') OR EXISTS (SELECT 1 FROM ${wikiPages}
     WHERE ${wikiPages.org_id} = ${agentActions.org_id} AND ${wikiPages.id} = ${agentActions.params}->>'page_id' AND ${visibleWikiPageCondition(userId)}))` : sql`true`;
@@ -336,7 +344,7 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
     asked: (requester: BoundRequester) => sql`(${pageOfGuest} AND (${requester.id} = ${userId} OR (${specialApproval} AND ${personal})))`,
     // Looks up the person's place in the workspace: a guest is never assigned.
     assigned: (requester: BoundRequester) => assignedReviewerSql(userId, orgId, requester.id),
-    rooms: sql`(CASE
+    rooms: sql`(${citationReadable} AND CASE
         WHEN ${isCapture} THEN ${scope && !scope.gate.captures ? sql`false` : visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
         ELSE ${sourceMessageRoomSql(userId, 'history', scope)}
       END)`,

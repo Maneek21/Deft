@@ -912,3 +912,147 @@ test('Attention rechecks membership between a badge and the first page', { skip 
   assert.ok((await page.text()).includes(id));
   assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
 });
+
+test('Reviewers already assigned keep their decision but read a cited request only inside its room', { skip }, async () => {
+  const admin = { id: mixedPeople.admin.id, org_id: mixedOrgId, role: 'admin' as const };
+  const owner = { id: mixedPeople.owner.id, org_id: mixedOrgId, role: 'owner' as const };
+  for (const source_message_id of [messages.mixedPrivateMsg, messages.mixedDmMsg]) {
+    const title = 'Renew supplies ' + randomUUID();
+    const id = await insertAction({ org_id: mixedOrgId, user_id: agents.mixedShared.user, agent_employee_id: agents.mixedShared.employee,
+      source: 'mcp', action: 'task_create', params: { title, source_message_id } });
+    for (const person of [admin, owner]) {
+      await q('INSERT INTO agent_action_approvers(id,org_id,action_id,user_id) VALUES($1,$2,$3,$4)',
+        [randomUUID(), mixedOrgId, id, person.id]);
+    }
+    const assigned = await approversOf(id);
+    for (const person of [admin, owner]) {
+      const allowed = person === owner;
+      const { db } = await import('../src/lib/db.js');
+      const { agentActions } = await import('@deft/db/schema');
+      const { eq } = await import('drizzle-orm');
+      const { actionContentVisibleSql } = await import('../src/lib/module-action-visibility.js');
+      const [answer] = await db.select({ shown: actionContentVisibleSql(person.role, { userId: person.id, orgId: person.org_id }) })
+        .from(agentActions).where(eq(agentActions.id, id));
+      assert.equal(answer?.shown, allowed);
+      const pending = await appFor(agentRoutes, person).request('/actions/pending');
+      assert.equal(pending.status, 200);
+      const row = (await pending.json() as { actions: Array<Record<string, any>> }).actions.find((item) => item.id === id);
+      assert.ok(row);
+      assert.equal(row.viewer_can_approve, true);
+      assert.equal(row.content_redacted === true, !allowed);
+      const attention = await appFor(attentionRoutes, person).request('/?lane=needs_you');
+      assert.equal(attention.status, 200);
+      const item = (await attention.json() as { items: Array<Record<string, any>> }).items.find((entry) => entry.source_id === id);
+      assert.ok(item?.approval);
+      assert.equal(item.approval.viewer_can_approve, true);
+      const mcp = await humanApprovalGet({ action_id: id }, mcpCtx(person));
+      for (const text of [JSON.stringify(row), JSON.stringify(item), mcp.content[0]!.text]) {
+        assert.equal(text.includes(title), allowed);
+        assert.equal(text.includes(source_message_id), allowed);
+      }
+    }
+    assert.deepEqual(await approversOf(id), assigned);
+    const rejected = await appFor(agentRoutes, owner).request(`/actions/${id}/reject`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'No longer needed' }),
+    });
+    assert.equal(rejected.status, 200);
+    assert.ok((await approversOf(id)).some((row) => row.user_id === owner.id && row.decision === 'rejected'));
+  }
+});
+
+test('Saving an employee request keeps its citation private across review surfaces and notifications', { skip }, async () => {
+  const { executeActionDirect } = await import('../src/lib/agent-actions.js');
+  const { attentionPushPayload } = await import('../src/lib/web-push.js');
+  const { projectAttentionItemsForReader } = await import('../src/lib/attention.js');
+  const { db } = await import('../src/lib/db.js');
+  const { attentionItems } = await import('@deft/db/schema');
+  const { eq } = await import('drizzle-orm');
+  const project = randomUUID();
+  await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'Shared project','SHR',$3)",
+    [project, mixedOrgId, mixedPeople.owner.id]);
+  for (const source_message_id of [messages.mixedPrivateMsg, messages.mixedDmMsg]) {
+    const title = 'New supplies ' + randomUUID();
+    const saved = await executeActionDirect('create_task', { title, resolved_project_id: project, source_message_id },
+      mixedOrgId, agents.mixedShared.user, null, 'full', { source: 'mcp', agentEmployeeId: agents.mixedShared.employee, forceApproval: true });
+    assert.equal(saved.requiresApproval, true);
+    const id = saved.actionId;
+    assert.equal((await q('SELECT message_id FROM agent_actions WHERE id=$1', [id])).rows[0].message_id, null);
+    assert.deepEqual((await approversOf(id)).map((r) => r.user_id), [mixedPeople.admin.id, mixedPeople.owner.id].sort());
+    const stored = await db.select().from(attentionItems).where(eq(attentionItems.source_id, id));
+    const outside = stored.find((row) => row.user_id === mixedPeople.admin.id);
+    assert.ok(outside);
+    const push = await attentionPushPayload(outside);
+    const projected = JSON.stringify(await projectAttentionItemsForReader([outside]));
+    const responses: Record<string, boolean> = {};
+    for (const person of [mixedPeople.admin, mixedPeople.owner]) {
+      const actor = { id: person.id, role: person.role, org_id: mixedOrgId };
+      for (const [name, route, path] of [['pending', agentRoutes, '/actions/pending'], ['inbox', inboxRoutes, '/?kind=pending_approval'],
+        ['attention', attentionRoutes, '/?lane=needs_you']] as const) {
+        const response = await appFor(route, actor).request(path);
+        assert.equal(response.status, 200);
+        const text = await response.text();
+        assert.ok(text.includes(id), name);
+        responses[person.role + '-' + name] = text.includes(title) || text.includes(source_message_id);
+      }
+    }
+    assert.deepEqual({ ...responses, push: push.includes(title) || push.includes(source_message_id),
+      realtime: projected.includes(title) || projected.includes(source_message_id) }, {
+      'admin-pending': false, 'admin-inbox': false, 'admin-attention': false,
+      'owner-pending': true, 'owner-inbox': true, 'owner-attention': true, push: false, realtime: false,
+    });
+  }
+});
+
+test('A citation with no matching message does not hide an otherwise readable request', { skip }, async () => {
+  const { requestHumanApproval } = await import('../src/lib/mcp-tools/cooperative.js');
+  const employee = agents.mixedShared.employee;
+  const project = randomUUID();
+  await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'New project','NEW',$3)",
+    [project, mixedOrgId, mixedPeople.owner.id]);
+  const title = 'Supplies ' + randomUUID();
+  const source_message_id = randomUUID();
+  const saved = await requestHumanApproval({ action: 'task_create', summary: title, params: { title, project_id: project, source_message_id } },
+    { org_id: mixedOrgId, employee_id: employee, employee_slug: 'agent-' + employee, trust_level: 'conservative', runtime_request_key: randomUUID() });
+  assert.notEqual(saved.isError, true, saved.content[0]?.text);
+  const [row] = (await q("SELECT id,message_id FROM agent_actions WHERE org_id=$1 AND params->>'source_message_id'=$2",
+    [mixedOrgId, source_message_id])).rows;
+  assert.ok(row);
+  assert.equal(row.message_id, null);
+  const pending = await appFor(agentRoutes, { ...mixedPeople.admin, org_id: mixedOrgId }).request('/actions/pending');
+  const actions = (await pending.json() as { actions: Array<Record<string, any>> }).actions;
+  assert.equal(actions.find((action) => action.id === row.id)?.params?.title, title);
+});
+
+test('A capture follows its existing message and archive rules for a seated reviewer', { skip }, async () => {
+  const user = mixedPeople.owner.id;
+  const agent = agents.mixedShared;
+  const { eq } = await import('drizzle-orm');
+  const { db } = await import('../src/lib/db.js');
+  const { agentActions } = await import('@deft/db/schema');
+  const { actionContentVisibleSql } = await import('../src/lib/module-action-visibility.js');
+  const { contentVisibleActionIds } = await import('../src/lib/action-content.js');
+  const viewer = { id: user, org_id: mixedOrgId, role: 'owner' as const };
+  const check = async (id: string, expected: boolean) => {
+    const [row] = await db.select({ shown: actionContentVisibleSql('owner', { orgId: mixedOrgId, userId: user }) })
+      .from(agentActions).where(eq(agentActions.id, id));
+    assert.equal(row?.shown, expected);
+    assert.equal((await contentVisibleActionIds(viewer, [id])).has(id), expected);
+  };
+  try {
+    await q("UPDATE agent_employees SET runtime_kind='defty_system', slug='defty-system',is_byoa=false WHERE id=$1", [agent.employee]);
+    const id = await insertAction({ org_id: mixedOrgId, user_id: mixedPeople.leaver.id, agent_employee_id: agent.employee,
+      source: 'defty_capture', action: 'create_task', message_id: messages.mixedPrivateMsg,
+      params: { title: 'Capture', source_user_id: mixedPeople.leaver.id, source_space_id: rooms.mixedPrivate, source_message_id: messages.mixedPrivateMsg } });
+    await q('INSERT INTO agent_action_approvers(id,org_id,action_id,user_id) VALUES($1,$2,$3,$4)', [randomUUID(), mixedOrgId, id, user]);
+    await check(id, true);
+    await q('UPDATE messages SET is_deleted=true WHERE id=$1', [messages.mixedPrivateMsg]);
+    await check(id, false);
+    await q('UPDATE messages SET is_deleted=false WHERE id=$1', [messages.mixedPrivateMsg]);
+    await q('UPDATE spaces SET is_archived=true WHERE id=$1', [rooms.mixedPrivate]);
+    await check(id, false);
+  } finally {
+    await q('UPDATE messages SET is_deleted=false WHERE id=$1', [messages.mixedPrivateMsg]);
+    await q('UPDATE spaces SET is_archived=false WHERE id=$1', [rooms.mixedPrivate]);
+    await q("UPDATE agent_employees SET runtime_kind='custom_mcp',slug=$2,is_byoa=true WHERE id=$1", [agent.employee, 'agent-' + agent.employee]);
+  }
+});
