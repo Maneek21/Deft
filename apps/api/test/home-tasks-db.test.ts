@@ -210,21 +210,19 @@ test('Home project counts on 3,000 tasks with 1,000 shared assignments', async (
   const row = (await read('/dashboard?tz=UTC')).projects.find((p: { id: string }) => p.id === id);
   assert.deepEqual([row.total_tasks, row.done_tasks, row.my_tasks], [3000, 3000, 2000]);
 
-  // Same visible tasks and counts with either the per-task lookup or the filtered join.
+  // Same visible tasks and counts with either the per-task lookup or the person's shared assignments read once.
   await c.query('SET jit = off');
   const session = drizzle(c);
-  const count = (joined: boolean) => {
-    const mine = joined ? sql`${tasks.assignee_id} = ${me} OR ${taskAssignees.task_id} IS NOT NULL` : assignedToUserSql(me);
-    const query = session.select({
+  const count = (once: boolean) => {
+    const mine = once
+      ? sql`${tasks.assignee_id} = ${me} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${me})`
+      : assignedToUserSql(me);
+    return session.select({
       project_id: tasks.project_id,
       total: sql<number>`count(*)::int`,
       done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
       mine: sql<number>`(count(*) filter (where ${mine}))::int`,
-    }).from(tasks);
-    const source = joined
-      ? query.leftJoin(taskAssignees, and(eq(taskAssignees.task_id, tasks.id), eq(taskAssignees.user_id, me)))
-      : query;
-    return source.where(and(
+    }).from(tasks).where(and(
       sql`${tasks.project_id} = any(${sql.param([id])}::text[])`,
       eq(tasks.org_id, org), eq(tasks.is_deleted, false), visibleTaskSql(me, undefined, org),
     )).groupBy(tasks.project_id);
@@ -232,13 +230,13 @@ test('Home project counts on 3,000 tasks with 1,000 shared assignments', async (
   await count(false);
   await count(true);
   const spy = t.mock.method(c, 'query');
-  const samples = { exists: [] as number[], joined: [] as number[] };
+  const samples = { exists: [] as number[], once: [] as number[] };
   for (let i = 0; i < 20; i++) {
-    for (const joined of i % 2 ? [true, false] : [false, true]) {
+    for (const once of i % 2 ? [true, false] : [false, true]) {
       const calls = spy.mock.callCount();
       const start = performance.now();
-      const rows = await count(joined);
-      samples[joined ? 'joined' : 'exists'].push(performance.now() - start);
+      const rows = await count(once);
+      samples[once ? 'once' : 'exists'].push(performance.now() - start);
       assert.equal(spy.mock.callCount() - calls, 1);
       assert.deepEqual(rows, [{ project_id: id, total: 3000, done: 3000, mine: 2000 }]);
     }

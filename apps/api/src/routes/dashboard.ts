@@ -305,16 +305,15 @@ dashboardRoutes.get('/', async (c) => {
         if (myProjects.length > 0) widen();
 
         // Count visible tasks once per project, including shared assignments in My Tasks.
+        // The person's shared assignments are read once for the whole count, not looked up for each task.
         const counts = myProjects.length > 0
           ? await db.select({
               project_id: tasks.project_id,
               total: sql<number>`count(*)::int`,
               done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
-              mine: sql<number>`(count(*) filter (where ${tasks.assignee_id} = ${user.id} OR ${taskAssignees.task_id} IS NOT NULL))::int`,
+              mine: sql<number>`(count(*) filter (where ${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id})))::int`,
             })
               .from(tasks)
-              // The unique (task_id, user_id) pair keeps one row per task, even for a primary assignee.
-              .leftJoin(taskAssignees, and(eq(taskAssignees.task_id, tasks.id), eq(taskAssignees.user_id, user.id)))
               .where(and(
                 sql`${tasks.project_id} = any(${sql.param(myProjects.map((p) => p.id))}::text[])`,
                 eq(tasks.org_id, user.org_id),
