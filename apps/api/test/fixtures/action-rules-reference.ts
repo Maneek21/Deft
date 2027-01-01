@@ -118,7 +118,15 @@ export function actionContentVisibleSql(
     AND NOT EXISTS (SELECT 1 FROM agent_plans odd, jsonb_each(CASE jsonb_typeof(odd.context) WHEN 'object' THEN odd.context ELSE '{}'::jsonb END) held
       WHERE odd.id = ${agentActions.plan_id} AND odd.org_id = ${agentActions.org_id}
         AND held.key IN ('task_id', 'origin_task_id') AND jsonb_typeof(held.value) <> 'string')`;
-  const inRooms = sql`(CASE
+  // A matched employee citation needs a readable room even for a reviewer.
+  // A scalar lookup returns NULL for an unknown message, which adds no room.
+  const citationRoom = sql`COALESCE((SELECT ${readableSpaceSql(userId, sql.raw('citation.space_id'), sql.raw('citation.org_id'))}
+    FROM messages citation
+    WHERE citation.id = ${agentActions.params}#>>'{source_message_id}'
+      AND citation.org_id = ${agentActions.org_id}
+      AND ${agentActions.agent_employee_id} IS NOT NULL
+      AND ${agentActions.action} IS DISTINCT FROM 'app_reminder_propose'), true)`;
+  const inRooms = sql`(${citationRoom} AND CASE
     WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
     WHEN ${isDefty} THEN ${sourceMessageRoomSql(userId, 'history')}
     ELSE ${actionPlanRoomsReadableSql(sql`${userId}`)}

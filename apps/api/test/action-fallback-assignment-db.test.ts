@@ -257,6 +257,9 @@ after(async () => {
       'action_receipts',
       'agent_action_approvers',
       'agent_actions',
+      'agent_plans',
+      'wiki_ops_log',
+      'wiki_pages',
       'task_activity',
       'tasks',
       'projects',
@@ -327,6 +330,73 @@ test('Inbox assigns a waiting request only on its page between items at the same
     await q('DELETE FROM notifications WHERE org_id=$1 AND id=$2', [orgId, notification]);
     await q('DELETE FROM agent_actions WHERE org_id=$1 AND id=ANY($2::text[])', [orgId, [before, waiting, after]]);
   }
+});
+
+test('deciding a request does not give the other reviewer lasting access to earlier page history or a restricted plan task', { skip }, async () => {
+  const { contentVisibleActionIds } = await import('../src/lib/action-content.js');
+  const { _forgetBadgeBackfillsForTest } = await import('../src/lib/attention.js');
+  const { raiseApprovalAttention } = await import('../src/lib/speed-inbox-refresh.js');
+  const page = randomUUID(), task = randomUUID(), plan = randomUUID();
+  const owner = mainActor('owner'), admin = mainActor('admin');
+  const now = Date.now();
+  await q(`INSERT INTO wiki_pages(id,org_id,slug,title,content,version,scope,created_via,type,user_id,created_at,updated_at)
+    VALUES($1,$2,$1,'History','Current',4,'org','manual','fact',$3,$4,$5)`,
+  [page, orgId, owner.id, new Date(now - 5000), new Date(now - 2000)]);
+  await q(`INSERT INTO wiki_ops_log(id,org_id,operation,page_id,details,performed_by,created_at)
+    VALUES($1,$2,'update',$3,'{"changed_fields":["scope","space_id"],"previous_version":3,"version":4}','system',$4)`,
+  [randomUUID(), orgId, page, new Date(now - 2000)]);
+  await q(`INSERT INTO tasks(id,org_id,project_id,number,title,status,created_by,metadata)
+    VALUES($1,$2,$3,10001,'Restricted','todo',$4,'{"visibility":"restricted"}')`, [task, orgId, projectId, owner.id]);
+  await q(`INSERT INTO agent_plans(id,org_id,user_id,conversation_id,title,steps,context,status)
+    VALUES($1,$2,$3,$4,'A plan','[]',$5,'paused')`, [plan, orgId, owner.id, rooms.publicRoom, JSON.stringify({ task_id: task })]);
+  const request = { user_id: agents.shared.user, agent_employee_id: agents.shared.employee, source: 'mcp',
+    action: 'task_create', conversation_id: rooms.publicRoom };
+  const pageRequest = (age: number) => insertAction({ ...request, created_at: new Date(now - age),
+    params: { project_id: projectId, title: 'Page request', page_id: page } });
+  const earlier = await pageRequest(3000);
+  const later = await pageRequest(1000);
+  const step = await insertAction({ ...request, params: { project_id: projectId, title: 'Plan step' } });
+  await q('UPDATE agent_actions SET plan_id=$2 WHERE id=$1', [step, plan]);
+  const restricted = [earlier, step];
+  const unassigned = async () => {
+    for (const id of restricted) assert.deepEqual(await approversOf(id), []);
+  };
+
+  _forgetBadgeBackfillsForTest();
+  const attention = appFor(attentionRoutes, admin);
+  assert.equal((await attention.request('/?lane=needs_you&count_only=1')).status, 200);
+  await unassigned();
+  await raiseApprovalAttention(orgId, earlier, 'existing');
+  await unassigned();
+  for (const [route, path] of [
+    [attentionRoutes, '/?lane=needs_you'], [agentRoutes, '/actions/pending'], [inboxRoutes, '/?kind=pending_approval'],
+    [dashboardRoutes, '/'], [dashboardRoutes, '/agent-activity'],
+  ] as const) {
+    const res = await appFor(route, admin).request(path);
+    assert.equal(res.status, 200, path);
+    const text = await res.text();
+    for (const id of restricted) assert.ok(text.includes(id), `pending request in ${path}`);
+    await unassigned();
+  }
+  assert.deepEqual((await approversOf(later)).map((r) => r.user_id), expectedAdminIds());
+  const list = await humanApprovalList({ status: 'pending', limit: 50 }, mcpCtx(admin));
+  assert.ok(!list.isError);
+  for (const id of restricted) {
+    assert.ok(list.content[0]!.text.includes(id));
+    const get = await humanApprovalGet({ action_id: id }, mcpCtx(admin));
+    assert.ok(!get.isError);
+    assert.equal(JSON.parse(get.content[0]!.text).params.title, id === earlier ? 'Page request' : 'Plan step');
+  }
+  await unassigned();
+  for (const [id, verb, decision] of [[earlier, 'approve', 'approved'], [step, 'reject', 'rejected']] as const) {
+    const res = await appFor(agentRoutes, owner).request(`/actions/${id}/${verb}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(verb === 'approve' ? {} : { reason: 'Declined' }),
+    });
+    assert.equal(res.status, 200, await res.text());
+    assert.deepEqual(await approversOf(id), [{ user_id: owner.id, decision }]);
+    assert.equal((await contentVisibleActionIds(admin, [id])).has(id), false);
+  }
+  _forgetBadgeBackfillsForTest();
 });
 
 test('first answer for owner and admin gives full content and assigns approvers across every surface without warm-up', { skip }, async (t) => {
@@ -843,6 +913,72 @@ test('a competing assignment or demotion after page selection is respected', { s
       }
     });
   }
+});
+
+test('a decision, changed page readers and competing assignments between eligibility and lock', { skip }, async (t) => {
+  const { ensureFallbackActionApprovers } = await import('../src/lib/action-fallback-approvers.js');
+  const { DEADLOCK_ATTEMPTS } = await import('../src/lib/deadlock.js');
+  const owner = mainActor('owner'), admin = mainActor('admin');
+  const original = pg.Client.prototype.query;
+  let intervene: (attempt: number) => Promise<void>;
+  let attempts = 0;
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
+    const result = Reflect.apply(original, this, args);
+    if (this === client || !text?.includes('fallback_admin') || text.includes('fallback_req') || !result?.then) return result;
+    return result.then(async (answer: any) => {
+      if (answer.rows.length) await intervene(++attempts);
+      return answer;
+    });
+  });
+  await t.test('the decision wins', async () => {
+    const id = await insertAction({ user_id: people.leaver.id });
+    intervene = async () => { await q("UPDATE agent_actions SET approval_status='rejected' WHERE id=$1", [id]); };
+    await ensureFallbackActionApprovers(owner, [id]);
+    assert.equal(attempts, 1);
+    assert.deepEqual(await approversOf(id), []);
+  });
+  await t.test('a change to page readers invalidates the eligibility answer', async () => {
+    const page = randomUUID();
+    await q(`INSERT INTO wiki_pages(id,org_id,slug,title,content,version,scope,created_via,type,user_id,created_at)
+      VALUES($1,$2,$1,'A page','Text',1,'org','manual','fact',$3,now() - interval '1 minute')`, [page, orgId, owner.id]);
+    const id = await insertAction({ user_id: people.leaver.id, created_at: new Date(Date.now() - 5000),
+      params: { page_id: page, title: 'Earlier words' } });
+    attempts = 0;
+    intervene = async () => {
+      await q(`WITH changed AS (
+        UPDATE wiki_pages SET scope='space',space_id=$2,version=2,updated_at=now() WHERE id=$1 RETURNING id,org_id
+      ) INSERT INTO wiki_ops_log(id,org_id,operation,page_id,details,performed_by,created_at)
+        SELECT $3,org_id,'update',id,'{"changed_fields":["scope","space_id"],"previous_version":1,"version":2}','system',now() FROM changed`,
+      [page, rooms.publicRoom, randomUUID()]);
+    };
+    await ensureFallbackActionApprovers(owner, [id]);
+    assert.equal(attempts, 1);
+    assert.deepEqual(await approversOf(id), []);
+  });
+  await t.test('both readers reach the lock together and each gets one row', async () => {
+    const id = await insertAction({ user_id: people.leaver.id });
+    attempts = 0;
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => { release = resolve; });
+    const timer = setTimeout(release, 10000);
+    try {
+      intervene = async (n) => { if (n === 2) release(); await ready; };
+      await Promise.all([owner, admin].map((actor) => ensureFallbackActionApprovers(actor, [id])));
+      assert.equal(attempts, 2);
+      assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
+    } finally { clearTimeout(timer); }
+  });
+  await t.test('a page still answers when every assignment attempt conflicts', async () => {
+    const id = await insertAction({ user_id: people.leaver.id });
+    attempts = 0;
+    intervene = async () => { await q('UPDATE agent_actions SET approval_status=approval_status WHERE id=$1', [id]); };
+    const res = await appFor(dashboardRoutes, owner).request('/agent-activity');
+    assert.equal(res.status, 200);
+    assert.ok((await res.text()).includes(id));
+    assert.equal(attempts, DEADLOCK_ATTEMPTS);
+    assert.deepEqual(await approversOf(id), []);
+  });
 });
 
 test('Attention backfills an untouched request without assigning anyone on a badge read', { skip }, async () => {

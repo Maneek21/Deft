@@ -100,13 +100,13 @@ export async function withContentVisible<T extends { id: string }>(
  * answers, for `withApprovalReviewFacts`. All on one snapshot, so each answer
  * is about the row as it was listed.
  */
-export async function listWithContent<T extends { id: string }>(
+export async function listWithContent<T extends { id: string; fallback_candidate?: boolean }>(
   viewer: Viewer, list: (tx: Tx) => Promise<readonly T[]>, options?: Options,
 ): Promise<{ rows: Array<T & { content_visible: boolean }>; answers: ActionContentAnswers }> {
   const assign = options?.assignFallback && mayTriggerFallbackAssignment(viewer);
-  const read = async (tx: WriteTx) => {
+  const read = async (tx: WriteTx, allowAssignment = false) => {
     const rows = await list(tx);
-    if (assign) await ensureFallbackActionApprovers(viewer, rows.map((row) => row.id), tx);
+    if (allowAssignment) await ensureFallbackActionApprovers(viewer, rows.filter((row) => row.fallback_candidate !== false).map((row) => row.id), tx);
     const answers = await readActionContentAnswers(tx, viewer, rows.map((row) => row.id), options);
     const told = await withAgentsTold(viewer, rows, tx);
     return { rows: told.map((row) => ({ ...row, content_visible: answers.get(row.id)?.visible === true })), answers };

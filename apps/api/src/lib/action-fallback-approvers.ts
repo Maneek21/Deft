@@ -23,7 +23,7 @@ import { readActionRuleScope } from './agent-action-rule-scope.js';
 import { answersOnlyItsOwnerSql } from './agent-personal-program.js';
 import { db } from './db.js';
 import { DEADLOCK_ATTEMPTS, isDeadlock } from './deadlock.js';
-import { actionTargetsReadableSql } from './module-action-visibility.js';
+import { actionNamesWikiSql, actionSinceWikiReadersSql, actionTargetsReadableSql, namedWiki, planTasksReadableSql } from './module-action-visibility.js';
 import { isPersonalAgentSql } from './personal-agent-rule.js';
 
 export type FallbackViewer = {
@@ -42,16 +42,21 @@ export function mayTriggerFallbackAssignment(viewer: Pick<FallbackViewer, 'role'
 // The scope, both permission checks, assignment and any page content must
 // describe the same snapshot. On a conflicting decision or assignment,
 // PostgreSQL can abort a repeatable read. Retry the whole transaction.
-export async function withFallbackSnapshot<T>(run: (tx: WriteTx) => Promise<T>): Promise<T> {
+export async function withFallbackSnapshot<T>(run: (tx: WriteTx, assign: boolean) => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await db.transaction(run, { isolationLevel: 'repeatable read' });
+      return await db.transaction((tx) => run(tx, true), { isolationLevel: 'repeatable read' });
     } catch (error) {
       let conflict = isDeadlock(error);
       for (let cause = error, depth = 0; cause instanceof Error && depth < 4; cause = cause.cause, depth++) {
         if ('code' in cause && cause.code === '40001') conflict = true;
       }
-      if (!conflict || attempt >= DEADLOCK_ATTEMPTS) throw error;
+      if (!conflict) throw error;
+      // A busy request can wait for the next page. Finish this one on a
+      // fresh snapshot without trying to assign it again.
+      if (attempt >= DEADLOCK_ATTEMPTS) {
+        return db.transaction((tx) => run(tx, false), { isolationLevel: 'repeatable read', accessMode: 'read only' });
+      }
       await new Promise((resolve) => setTimeout(resolve, 20 * attempt + Math.floor(Math.random() * 40)));
     }
   }
@@ -132,21 +137,55 @@ async function selectEligibleFallbackActionIds(
   const gatePassedIds = (gateResult.rows as Array<{ id: string }>).map((row) => row.id);
   if (gatePassedIds.length === 0) return [];
 
-  // Statement 2: EVERY active human owner/admin must also read all referenced
-  // targets (including messages cited only via `params.source_message_id`),
-  // reusing `actionTargetsReadableSql` unaltered.
+  // Assignment outlives the decision. Respect page history and the plan's
+  // tasks even when the pending request itself is open to every reviewer.
+  const reader = sql.raw('fallback_admin.user_id');
+  const history = scope.knowledge ? actionSinceWikiReadersSql(orgId) : sql`NOT ${actionNamesWikiSql()}`;
+  const plan = scope.plans ? planTasksReadableSql(reader) : sql`${agentActions.plan_id} IS NULL`;
   const targetResult = await tx.execute(sql`
     SELECT ${agentActions.id} AS id
     FROM ${agentActions}
     CROSS JOIN unnest(${sql.param(adminIds)}::text[]) AS fallback_admin(user_id)
-    WHERE ${among(gatePassedIds)}
+    WHERE ${among(gatePassedIds)} AND ${history}
     GROUP BY ${agentActions.id}
     HAVING count(*) = ${adminIds.length}
-      AND bool_and(COALESCE(${actionTargetsReadableSql(sql.raw('fallback_admin.user_id'), scope.targets)}, false))
+      AND bool_and(COALESCE(${actionTargetsReadableSql(reader, scope.targets)} AND ${plan}, false))
     ORDER BY ${agentActions.id}
   `);
 
-  return (targetResult.rows as Array<{ id: string }>).map((row) => row.id);
+  const eligible = (targetResult.rows as Array<{ id: string }>).map((row) => row.id);
+  if (eligible.length && scope.knowledge) {
+    // Changing a page's readers updates that page and its log together.
+    // Lock the named pages before assigning. A concurrent change since
+    // the history check invalidates this repeatable-read snapshot.
+    const { pageIds, slugs } = namedWiki();
+    await tx.execute(sql`SELECT page.id FROM wiki_pages page
+      WHERE page.org_id = ${orgId} AND EXISTS (
+        SELECT 1 FROM ${agentActions} WHERE ${among(eligible)}
+          AND (page.id IN (${sql.join(pageIds, sql`, `)}) OR page.slug IN (${sql.join(slugs, sql`, `)}))
+      ) ORDER BY page.id FOR SHARE OF page`);
+  }
+  return eligible;
+}
+
+/** Home already reads the page. Use the same inexpensive test there to
+ * avoid another round trip when no row needs fallback assignment. */
+export function fallbackCandidateSql(viewer: FallbackViewer) {
+  if (!mayTriggerFallbackAssignment(viewer)) return sql<boolean>`false`;
+  return sql<boolean>`COALESCE(${and(
+    eq(agentActions.approval_status, 'pending'),
+    inArray(agentActions.approval_tier, ['quick', 'full']),
+    // A request without an employee has a cheap, exact requester rule.
+    // Skip the normal case before locking or planning the full gate.
+    sql`(${agentActions.agent_employee_id} IS NOT NULL OR ${withoutActiveAsker(actionRequesterIdSql(undefined, 'defty'))})`,
+    ne(agentActions.action, 'edit_document'),
+    sql`NOT EXISTS (
+      SELECT 1 FROM ${agentActionApprovers} self_ap
+      WHERE self_ap.action_id = ${agentActions.id}
+        AND self_ap.org_id = ${agentActions.org_id}
+        AND self_ap.user_id = ${viewer.id}
+    )`,
+  )}, false)`;
 }
 
 /** Assign only the pending actions selected for this page or decision. */
@@ -156,7 +195,9 @@ export async function ensureFallbackActionApprovers(
   tx?: WriteTx,
 ): Promise<void> {
   if (actionIds.length === 0 || !mayTriggerFallbackAssignment(viewer)) return;
-  if (!tx) return withFallbackSnapshot((snapshot) => ensureFallbackActionApprovers(viewer, actionIds, snapshot));
+  if (!tx) return withFallbackSnapshot(async (snapshot, assign) => {
+    if (assign) await ensureFallbackActionApprovers(viewer, actionIds, snapshot);
+  });
 
   const preFiltered = await tx
     .select({ id: agentActions.id })
@@ -164,18 +205,7 @@ export async function ensureFallbackActionApprovers(
     .where(and(
       eq(agentActions.org_id, viewer.org_id),
       inArray(agentActions.id, [...new Set(actionIds)]),
-      eq(agentActions.approval_status, 'pending'),
-      inArray(agentActions.approval_tier, ['quick', 'full']),
-      // A request without an employee has a cheap, exact requester rule.
-      // Skip the normal case before locking or planning the full gate.
-      sql`(${agentActions.agent_employee_id} IS NOT NULL OR ${withoutActiveAsker(actionRequesterIdSql(undefined, 'defty'))})`,
-      ne(agentActions.action, 'edit_document'),
-      sql`NOT EXISTS (
-        SELECT 1 FROM ${agentActionApprovers} self_ap
-        WHERE self_ap.action_id = ${agentActions.id}
-          AND self_ap.org_id = ${agentActions.org_id}
-          AND self_ap.user_id = ${viewer.id}
-      )`,
+      fallbackCandidateSql(viewer),
     ))
     .orderBy(asc(agentActions.id));
   if (preFiltered.length === 0) return;
@@ -200,13 +230,14 @@ export async function ensureFallbackActionApprovers(
   const adminIds = (result.rows as Array<{ id: string }>).map((row) => row.id);
   if (!adminIds.includes(viewer.id)) return;
 
-  // A concurrent decision must complete before our snapshot or wait until
-  // after the assignments. Lock in order so concurrent pages can overlap.
-  const locked = await tx.select({ id: agentActions.id }).from(agentActions)
-    .where(and(eq(agentActions.org_id, viewer.org_id), inArray(agentActions.id, preFiltered.map((row) => row.id))))
-    .orderBy(asc(agentActions.id)).for('share');
-  const eligibleIds = await selectEligibleFallbackActionIds(tx, viewer.org_id, adminIds, locked.map((row) => row.id));
+  const eligibleIds = await selectEligibleFallbackActionIds(tx, viewer.org_id, adminIds, preFiltered.map((row) => row.id));
   if (eligibleIds.length === 0) return;
+
+  // Only rows we will assign need to wait for a concurrent decision. A
+  // change to an unrelated row must not replace the page's first snapshot.
+  await tx.select({ id: agentActions.id }).from(agentActions)
+    .where(and(eq(agentActions.org_id, viewer.org_id), inArray(agentActions.id, eligibleIds)))
+    .orderBy(asc(agentActions.id)).for('share');
 
   // Use two array parameters even when there are many administrators.
   await tx.execute(sql`

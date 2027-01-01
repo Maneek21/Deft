@@ -304,7 +304,7 @@ function agentRequestDoneSql(role: string | undefined, userId: string | SQL, isA
  * A step follows both the task of its plan and the task passed down from a parent plan. Only tasks in this workspace
  * count. A reference that is no text fails closed, as the plan's source message does (`plan-room-access.ts`).
  */
-function planTasksReadableSql(userId: string | SQL): SQL {
+export function planTasksReadableSql(userId: string | SQL): SQL {
   const noText = (key: string) => sql`COALESCE(jsonb_typeof(origin.context->${sql.raw(`'${key}'`)}), 'string') <> 'string'`;
   return sql`(CASE WHEN ${agentActions.plan_id} IS NULL THEN true ELSE NOT EXISTS (
     SELECT 1 FROM agent_plans origin LEFT JOIN tasks plan_task ON plan_task.org_id = origin.org_id
@@ -366,7 +366,7 @@ function frozenWikiTarget(key: 'page_id' | 'slug'): SQL {
 }
 
 /** The Knowledge pages an action names whose titles and texts it can repeat, by id and by slug. */
-const namedWiki = () => ({
+export const namedWiki = () => ({
   pageIds: [...['page_id', 'wiki_page_id', 'knowledge_id', 'decision_id'].flatMap(namedInAction), frozenWikiTarget('page_id'), sql`${agentActions.params}->'_approval_guard'->>'page_id'`],
   slugs: [...namedInAction('slug'), frozenWikiTarget('slug')],
 });

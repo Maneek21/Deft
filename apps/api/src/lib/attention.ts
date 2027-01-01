@@ -1506,6 +1506,13 @@ export async function syncApprovalToAttention(
   return raiseApprovalItems(action, userIds, options?.deliver);
 }
 
+/** Replaying a saved request, like backfill, must not create an assignment. */
+export async function refreshApprovalItems(action: AgentAction, reviewers?: string[]) {
+  if (action.approval_status !== 'pending' || action.approval_tier === 'auto') return [];
+  const candidates = reviewers ?? (await loadActionReviewers([action])).get(action.id) ?? [];
+  return raiseApprovalItems(action, await currentActionRecipients(action, candidates), false);
+}
+
 async function raiseApprovalItems(action: AgentAction, userIds: string[], deliver?: boolean) {
   const drafts = userIds.map((userId) => approvalToAttentionDraft(action, userId));
   const raised = await Promise.all(drafts.map((draft) => raisedAttentionItem(draft, db)));
@@ -1644,8 +1651,7 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
   for (const action of pendingActions) {
     // A badge or a missing item never grants authority. Only the selected page
     // can assign fallback reviewers, after checking the entire group.
-    const recipients = await currentActionRecipients(action, reviewers.get(action.id) ?? []);
-    await raiseApprovalItems(action, recipients, false);
+    await refreshApprovalItems(action, reviewers.get(action.id) ?? []);
   }
 }
 
