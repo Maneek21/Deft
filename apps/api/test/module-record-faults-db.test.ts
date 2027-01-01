@@ -41,9 +41,9 @@ async function workspace(people: string[] = []) {
     const app = new Hono();
     app.use('*', async (c, next) => { c.set('user' as never, { id: ids['Nadia Brook'], org_id: orgId, email: 'x@example.test', role } as never); await next(); });
     app.route('/api/modules', moduleRoutes);
-    return async (path: string, body?: unknown) => {
+    return async (path: string, body?: unknown, method = 'POST') => {
       const response = await app.request(`/api/modules/${manifest.slug}${path}`, body === undefined ? undefined
-        : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       return { status: response.status, body: await response.json() as any };
     };
   };
@@ -51,6 +51,17 @@ async function workspace(people: string[] = []) {
     expected_manifest_digest: installation.manifest_digest, idempotency_key: randomUUID() })).record!;
   return { orgId, ids, owner, installation, as, create };
 }
+
+test('record creation and editing reject text containing a null character', { skip: !canRun }, async () => {
+  const { installation, as, create } = await workspace();
+  const send = as('owner');
+  const record = await create({ title: 'First' });
+  const expected_manifest_digest = installation.manifest_digest;
+  const data = { title: 'one\0two' };
+  const added = await send('/records', { collection_key: 'loans', data, expected_manifest_digest, idempotency_key: randomUUID() });
+  const edited = await send(`/records/${record.id}`, { patch: data, expected_manifest_digest, expected_revision: record.revision }, 'PATCH');
+  assert.deepEqual([added.status, edited.status], [400, 400]);
+});
 
 test('the import preview says in plain words what is wrong with a row', { skip: !canRun }, async () => {
   const { installation, as } = await workspace();

@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import { type PlacedTask, isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionReaches, nativeMentionsEnabled } from '../lib/native-mentions.js';
 import { z } from 'zod';
+import { postgresTextSchema } from '../lib/input-text.js';
 import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
@@ -106,8 +107,8 @@ taskRoutes.on(['POST', 'PUT', 'PATCH', 'DELETE'], '/:id/*', async (c, next) => {
 });
 
 const createTaskSchema = z.object({
-  title: z.string().min(1),
-  description: z.string().nullable().optional(),
+  title: postgresTextSchema.min(1),
+  description: postgresTextSchema.nullable().optional(),
   status: taskStatusSchema.nullable().optional(),
   priority: taskPrioritySchema.nullable().optional(),
   assignee_id: z.string().nullable().optional(),
@@ -131,8 +132,8 @@ const updateTaskSchema = z.object({
   expected: expectedTaskValuesSchema.optional(),
   /** Of two changes of a field made in one browser the later one counts, in whatever order they arrive (lib/task-change-order.ts). */
   order: changeOrderSchema.optional(),
-  title: z.string().min(1).optional(),
-  description: z.string().optional(),
+  title: postgresTextSchema.min(1).optional(),
+  description: postgresTextSchema.optional(),
   status: z.string().optional(),
   priority: taskPrioritySchema.optional(),
   assignee_id: z.string().nullable().optional(),
@@ -175,7 +176,7 @@ const createDependencySchema = z.object({
 });
 
 const createCommentSchema = z.object({
-  content: z.string().min(1),
+  content: postgresTextSchema.min(1),
 });
 
 const createLabelSchema = z.object({
@@ -3768,7 +3769,7 @@ taskRoutes.get('/:id/subtree', async (c) => {
 // ═══ TASK REACTIONS (Task 6.3) ═══
 
 const reactionSchema = z.object({
-  emoji: z.string().min(1).max(32),
+  emoji: postgresTextSchema.min(1).max(32),
 });
 
 // GET /api/tasks/:id/reactions — list reactions grouped by emoji, with

@@ -92,9 +92,13 @@ const lifecycleSchema = z.strictObject({
   'At least one app setting is required',
 );
 
+const recordInput = ModuleRecordDataSchema.refine(data => Object.values(data).every(value =>
+  Array.isArray(value) ? value.every(item => !item.includes('\0')) : typeof value !== 'string' || !value.includes('\0')
+), 'Record text cannot contain a null character');
+
 const createBodySchema = z.strictObject({
   collection_key: ModuleKeySchema,
-  data: ModuleRecordDataSchema,
+  data: recordInput,
   relations: ModuleRelationPatchSchema.default({}),
   expected_manifest_digest: ModuleManifestDigestSchema,
   idempotency_key: ModuleIdempotencyKeySchema,
@@ -105,7 +109,7 @@ const createBodySchema = z.strictObject({
 // preserving the shared update contract's cross-field checks.
 const updateBodySchema = z
   .strictObject({
-    patch: ModuleRecordDataSchema.default({}),
+    patch: recordInput.default({}),
     unset_fields: z.array(ModuleFieldKeySchema).max(MODULE_LIMITS.fields_per_collection).default([]),
     relations: ModuleRelationPatchSchema.default({}),
     expected_revision: ModuleExpectedRevisionSchema,
