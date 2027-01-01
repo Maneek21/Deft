@@ -681,7 +681,34 @@ type TaskTableCursorRow = {
   group_cursor_value: string | number | null;
   name_cursor_values: Array<string | null> | null;
   estimation_cursor_value?: string | null;
+  timestamp_cursor_values?: Array<string | null> | null;
 };
+
+const TIMESTAMP_CURSOR_FIELDS = new Set(['start_date', 'due_date', 'updated_at']);
+
+function isTimestampCursorKey(key: TableOrderKey): boolean {
+  return !key.group && TIMESTAMP_CURSOR_FIELDS.has(key.field);
+}
+
+/** The sort keys that are PostgreSQL timestamps. PostgreSQL formats all 6 microsecond digits: JS Date truncates to ms. */
+function timestampKeys(keys: TableOrderKey[]): TableOrderKey[] {
+  return keys.filter(isTimestampCursorKey);
+}
+
+function isValidTimestampCursor(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.\d{6}$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day;
+}
 
 /** The sort keys that are names in lower case. PostgreSQL gives their cursor values: JavaScript lowers some letters differently. */
 function nameKeys(keys: TableOrderKey[]): TableOrderKey[] {
@@ -695,22 +722,26 @@ function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey, keys: Ta
     case 'number': return task.number;
     case 'status': return task.status;
     case 'priority': return ({ p0: 0, p1: 1, p2: 2, p3: 3 } as const)[task.priority];
-    case 'start_date': return task.start_date ? new Date(task.start_date).toISOString() : null;
-    case 'due_date': return task.due_date ? new Date(task.due_date).toISOString() : null;
-    case 'updated_at': return new Date(task.updated_at).toISOString();
+    case 'start_date': case 'due_date': case 'updated_at':
+      return task.timestamp_cursor_values?.[timestampKeys(keys).indexOf(key)] ?? null;
     case 'estimation': return task.estimation_cursor_value ?? null;
     case 'title': case 'assignee': case 'labels': case 'project':
       return task.name_cursor_values?.[nameKeys(keys).indexOf(key)] ?? null;
   }
 }
 
+function cursorParam(value: string | number, key: TableOrderKey): SQL {
+  return isTimestampCursorKey(key) ? sql`${value}::timestamp` : sql`${value}`;
+}
+
 function cursorAfter(expression: SQL, value: string | number | null, key: TableOrderKey): SQL {
   if (value === null) {
     return key.nulls === 'first' ? sql`${expression} is not null` : sql`false`;
   }
+  const param = cursorParam(value, key);
   const comparison = key.direction === 'desc'
-    ? sql`${expression} < ${value}`
-    : sql`${expression} > ${value}`;
+    ? sql`${expression} < ${param}`
+    : sql`${expression} > ${param}`;
   return key.nulls === 'last'
     ? sql`(${comparison} or ${expression} is null)`
     : comparison;
@@ -718,11 +749,14 @@ function cursorAfter(expression: SQL, value: string | number | null, key: TableO
 
 function tableCursorCondition(keys: TableOrderKey[], values: Array<string | number | null>, days: TableDays): SQL | null {
   if (values.length !== keys.length) return null;
+  for (let i = 0; i < keys.length; i += 1) {
+    if (isTimestampCursorKey(keys[i]!) && values[i] !== null && !isValidTimestampCursor(values[i])) return null;
+  }
   const branches = keys.map((key, index) => {
     const prior = keys.slice(0, index).map((priorKey, priorIndex) => {
       const expression = tableOrderExpression(priorKey, days);
       const value = values[priorIndex];
-      return value === null ? sql`${expression} is null` : sql`${expression} = ${value}`;
+      return value === null ? sql`${expression} is null` : sql`${expression} = ${cursorParam(value, priorKey)}`;
     });
     return and(...prior, cursorAfter(tableOrderExpression(key, days), values[index]!, key))!;
   });
@@ -761,6 +795,7 @@ taskRoutes.get('/table', async (c) => {
     const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), query.mine && query.personId === null ? topLevelTaskForSql(user.id, user.org_id) : isNull(tasks.parent_task_id)];
     const keys = tableOrderKeys(query);
     const names = nameKeys(keys);
+    const timestamps = timestampKeys(keys);
     const sizeKey = keys.find((key) => key.field === 'estimation');
     const cursorSignature = JSON.stringify({
       projectId: query.projectId,
@@ -779,6 +814,8 @@ taskRoutes.get('/table', async (c) => {
       days: query.group?.field === 'due_date' || query.due ? days : null,
       // Estimation cursors carry size-ranked keys; invalidate only older estimation cursors.
       ...(sizeKey ? { estimationOrder: 'size_v1' } : {}),
+      // Timestamp cursors carry all 6 PostgreSQL microsecond digits; invalidate only older timestamp cursors.
+      ...(timestamps.length ? { timestampCursorPrecision: 'us' } : {}),
     });
     const cursorValues = decodedCursor?.values ?? null;
     if (decodedCursor && decodedCursor.signature !== cursorSignature) {
@@ -829,6 +866,14 @@ taskRoutes.get('/table', async (c) => {
         : sql<string | number | null>`null`,
       // Select the exact ORDER BY expression so PostgreSQL can reuse it for the cursor.
       ...(sizeKey ? { estimation_cursor_value: sql<string | null>`${tableOrderExpression(sizeKey, days)}` } : {}),
+      ...(timestamps.length
+        ? {
+            timestamp_cursor_values: sql<Array<string | null>>`array[${sql.join(
+              timestamps.map((key) => sql`to_char(${tableOrderExpression(key, days)}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`),
+              sql`, `,
+            )}]::text[]`,
+          }
+        : {}),
       name_cursor_values: names.length
         ? sql<Array<string | null>>`array[${sql.join(names.map((key) => tableOrderExpression(key, days)), sql`, `)}]::text[]`
         : sql<null>`null`,
@@ -893,7 +938,13 @@ taskRoutes.get('/table', async (c) => {
       subtask_done_count: subtaskMap.get(task.id)?.done ?? 0,
     }));
     const last = enriched.at(-1);
-    const data = await withoutHiddenParents(enriched.map(({ group_cursor_value: _group, name_cursor_values: _names, estimation_cursor_value: _size, ...task }) => task), user.org_id, user.id);
+    const data = await withoutHiddenParents(enriched.map(({
+      group_cursor_value: _group,
+      name_cursor_values: _names,
+      estimation_cursor_value: _size,
+      timestamp_cursor_values: _timestamps,
+      ...task
+    }) => task), user.org_id, user.id);
     return c.json({
       data,
       total: countRow?.total ?? 0,
