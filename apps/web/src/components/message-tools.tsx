@@ -1,6 +1,13 @@
 'use client';
 
 import { useEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
+import {
+  EMPTY_TYPEAHEAD_STATE,
+  isEditableElement,
+  nextMenuTypeaheadMatch,
+  type MenuTypeaheadState,
+} from '@/lib/menu-typeahead';
 
 /** Where an arrow key, Home or End goes among `count` things in a row, from `at`; null for another key. */
 function nextPlace(key: string, at: number, count: number, back: string, on: string): number | null {
@@ -63,6 +70,7 @@ const MENU_ITEMS = 'button:not(:disabled), a[role="menuitem"]';
  */
 export function MenuKeys({ returnRef, onLeave, children }: { returnRef: RefObject<HTMLElement | null>; onLeave: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
+  const typeaheadRef = useRef<MenuTypeaheadState>(EMPTY_TYPEAHEAD_STATE);
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>(MENU_ITEMS)?.focus({ preventScroll: true });
     return () => {
@@ -75,17 +83,53 @@ export function MenuKeys({ returnRef, onLeave, children }: { returnRef: RefObjec
     <div
       ref={ref}
       onKeyDown={(event) => {
+        if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || isComposingKey(event) || event.key === 'Process') {
+          return;
+        }
+        const target = event.target as HTMLElement | null;
+        if (!target || isEditableElement(target)) return;
         if (event.key === 'Tab') {
+          typeaheadRef.current = EMPTY_TYPEAHEAD_STATE;
           event.preventDefault();
           onLeave();
           return;
         }
         const items = [...event.currentTarget.querySelectorAll<HTMLElement>(MENU_ITEMS)];
-        const at = items.indexOf(event.target as HTMLElement);
-        const next = at < 0 ? null : nextPlace(event.key, at, items.length, 'ArrowUp', 'ArrowDown');
-        if (next === null) return;
+        const itemEl = target.closest<HTMLElement>(MENU_ITEMS);
+        const at = itemEl ? items.indexOf(itemEl) : -1;
+        if (at === -1 && target !== event.currentTarget) return;
+        if (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'Home' || event.key === 'End') {
+          typeaheadRef.current = EMPTY_TYPEAHEAD_STATE;
+          if (!items.length) return;
+          const next = at >= 0
+            ? nextPlace(event.key, at, items.length, 'ArrowUp', 'ArrowDown')
+            : event.key === 'End' || event.key === 'ArrowUp'
+              ? items.length - 1
+              : 0;
+          if (next === null) return;
+          event.preventDefault();
+          items[next]!.focus();
+          return;
+        }
+        if (event.key.length !== 1) {
+          if (event.key !== 'Shift' && event.key !== 'Dead') typeaheadRef.current = EMPTY_TYPEAHEAD_STATE;
+          return;
+        }
+        const entries = items.map((item) => ({
+          label: item.textContent?.trim() ?? '',
+          disabled: item.hasAttribute('disabled') || item.getAttribute('aria-disabled') === 'true',
+        }));
+        const result = nextMenuTypeaheadMatch(entries, at, event.key, typeaheadRef.current, Date.now());
+        typeaheadRef.current = result.state;
+        if (!result.handled) return;
         event.preventDefault();
-        items[next]!.focus();
+        if (result.index !== null) {
+          const nextItem = items[result.index];
+          if (nextItem) {
+            nextItem.focus();
+            nextItem.scrollIntoView?.({ block: 'nearest' });
+          }
+        }
       }}
     >
       {children}

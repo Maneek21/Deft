@@ -43,6 +43,11 @@ import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { displayEmoji } from '@/lib/emoji-data';
 import { parseCustomEmojiToken, useCustomEmoji } from '@/hooks/use-custom-emoji';
+import {
+  claimPendingReaction,
+  pendingEmojisForMessage,
+  usePendingMessageReactions,
+} from '@/hooks/use-message-reaction';
 import { CustomEmojiReaction } from './custom-emoji';
 import { ClipCard } from './clip-card';
 import { ClipRecorder } from './clip-recorder';
@@ -1222,22 +1227,26 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   };
 
   const [reactionError, setReactionError] = useState<string | null>(null);
+  const pendingReactions = usePendingMessageReactions();
   useEffect(() => { setReactionError(null); }, [messageId]);
-  const handleReaction = async (msgId: string, emoji: string) => {
-    setEmojiPickerMsgId(null);
-    const { done, said, paused } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
-    setReactionError(done ? null : paused && said ? said : "Couldn't add your reaction. Try again.");
-  };
 
   const toggleReaction = async (msgId: string, emoji: string) => {
-    const msg = msgId === messageId ? shownParent : replies.find((r) => r.id === msgId);
+    setEmojiPickerMsgId(null);
+    const threadParentId = messageId;
+    const msg = msgId === threadParentId ? shownParent : replies.find((r) => r.id === msgId);
     if (!msg) return;
-    const reaction = msg.reactions?.find((r) => r.emoji === emoji);
-    if (reaction && user && reaction.users.includes(user.id)) {
-      const { done, said, paused } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
-      setReactionError(done ? null : paused && said ? said : "Couldn't remove your reaction. Try again.");
-    } else {
-      await handleReaction(msgId, emoji);
+    const release = claimPendingReaction(msgId, emoji);
+    if (!release) return;
+    const removing = Boolean(user && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(user.id)));
+    try {
+      const { done, said, paused } = removing
+        ? await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404])
+        : await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
+      if (activeMessageIdRef.current === threadParentId) {
+        setReactionError(done ? null : paused && said ? said : removing ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.");
+      }
+    } finally {
+      release();
     }
   };
 
@@ -1492,13 +1501,18 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                 <div className="flex flex-wrap gap-1.5 mt-1.5">
                   {(msg.reactions ?? []).map((reaction) => {
                     const userReacted = user ? reaction.users.includes(user.id) : false;
+                    const isPending = pendingEmojisForMessage(pendingReactions, msg.id).has(reaction.emoji);
                     return (
                       <button
                         key={reaction.emoji}
-                        onClick={() => toggleReaction(msg.id, reaction.emoji)}
+                        onClick={() => {
+                          if (isPending) return;
+                          void toggleReaction(msg.id, reaction.emoji);
+                        }}
+                        aria-disabled={isPending || undefined}
                         type="button"
                         aria-pressed={userReacted}
-                        className="deft-chip justify-center"
+                        className={`deft-chip justify-center${isPending ? ' opacity-60 cursor-default' : ''}`}
                       >
                         {parseCustomEmojiToken(reaction.emoji) ? (
                           <CustomEmojiReaction
@@ -1528,7 +1542,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                     {emojiPickerMsgId === msg.id && (
                       <EmojiPicker
                         enableCustomEmoji
-                        onSelect={(emoji) => handleReaction(msg.id, emoji)}
+                        onSelect={(emoji) => { void toggleReaction(msg.id, emoji); }}
                         // Without a reaction the button beside it goes too, and the focus with it.
                         onClose={() => { setEmojiPickerMsgId(null); focusMenuButton(msg.id); }}
                       />

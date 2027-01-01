@@ -15,7 +15,7 @@ import { AgentSchedules } from '@/components/agent-schedules';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { bringIntoView } from '@/lib/settings-request';
-import { CHANGE_RECORDS_LABEL, CHANGE_RECORDS_NOTE, CHANGE_RECORDS_SCOPE, changedBoxes, DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type AccessBoxes, type DocumentAccess } from '@/lib/agent-document-access';
+import { CHANGE_RECORDS_LABEL, CHANGE_RECORDS_NOTE, CHANGE_RECORDS_SCOPE, changedBoxes, DOCUMENT_ACCESS_LABELS, DOCUMENT_COMMENT_NOTE, documentAccessFromScopes, toggleDocumentAccess, type AccessBoxes, type DocumentAccess } from '@/lib/agent-document-access';
 import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/lib/agent-key-wording';
 import { ownAgentKind } from '@/lib/agent-bridge-setup';
 import { runtimeLabel } from '@/lib/agent-runtime-catalog';
@@ -668,7 +668,7 @@ export default function DeveloperPage() {
         </section>
       )}
 
-      {!needsOwner && data.employee.can_have_schedules !== false && <div className="mb-6"><AgentSchedules agentId={employeeId} /></div>}
+      {!needsOwner && data.employee.can_have_schedules !== false && <div className="mb-6"><AgentSchedules key={employeeId} agentId={employeeId} /></div>}
 
       <section className="space-y-3">
         <Field
@@ -767,6 +767,7 @@ export default function DeveloperPage() {
                   {DOCUMENT_ACCESS_LABELS[box]}
                 </label>
               ))}
+              <p className="text-xs text-[var(--on-surface-variant)]">{DOCUMENT_COMMENT_NOTE}</p>
               {offersRecords && (
                 <>
                   <label className="deft-control deft-control-sm flex items-center gap-2 py-1 text-sm">

@@ -50,24 +50,29 @@ const listOf = (schedules: object[], over: object = {}) => ({
   agent: { id: 'e1', name: 'Casey', own_program: true, can_add: true }, rooms: [{ id: 'r1', name: '#ops' }], timezone: 'Asia/Tokyo', webhooks: [{ id: 'w1', label: 'Shop' }], schedules, ...over,
 });
 
-async function mount(view: string, api: (method: string, url: URL, body: any) => { status?: number; body: unknown }, metadata?: unknown, hash = '') {
+type ApiReply = { status?: number; body: unknown };
+
+async function mount(view: string, api: (method: string, url: URL, body: unknown) => ApiReply | Promise<ApiReply>, metadata?: unknown, hash = '', pageBody = '<div id="root"></div>') {
   const tab = await browser.newPage({ viewport: { width: 390, height: 844 } });
   tab.setDefaultTimeout(6000);
   const sent: Array<[string, string, any]> = [];
+  const errors: Error[] = [];
+  tab.on('pageerror', (err: Error) => errors.push(err));
   await tab.route('**/*', async (route: any) => {
     const url = new URL(route.request().url());
-    if (url.pathname === '/page') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    if (url.pathname === '/page') return route.fulfill({ contentType: 'text/html', body: pageBody });
     const method = route.request().method();
     const body = route.request().postDataJSON();
     if (method !== 'GET') sent.push([method, url.pathname, body]);
-    const answer = api(method, url, body);
+    const answer = await api(method, url, body);
+    if (tab.isClosed()) return;
     return route.fulfill({ status: answer.status ?? 200, contentType: 'application/json', body: JSON.stringify(answer.body) });
   });
   if (hash) await tab.clock.install();
   await tab.goto(`http://127.0.0.1/page${hash}`);
   await tab.evaluate(([v, m]: [string, unknown]) => { (window as any).__view = v; (window as any).__metadata = m; }, [view, metadata]);
   await tab.addScriptTag({ content: script });
-  return { tab, sent };
+  return { tab, sent, errors };
 }
 const names = (tab: any) => tab.getByRole('listitem').getByRole('button').allTextContents();
 
@@ -241,6 +246,161 @@ test('a notice\'s link opens the section of its agent', async () => {
     : { body: listOf(url.searchParams.get('agent_employee_id') === 'e1' ? Array.from({ length: 12 }, (_, i) => schedule({ id: `s${i}` })) : [schedule()]) }, null, '#schedules-e2');
   await tab.waitForFunction(() => { const top = document.getElementById('schedules-e2')?.getBoundingClientRect().top; return window.scrollY > 0 && top !== undefined && top < window.innerHeight; });
   await tab.close();
+});
+
+const gate = () => { let open!: () => void; const ready = new Promise<void>((resolve) => { open = resolve; }); return { ready, open }; };
+const within = <T>(work: Promise<T>, label: string, ms = 4000): Promise<T> => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), ms);
+  work.then((value) => { clearTimeout(timer); resolve(value); }, (err) => { clearTimeout(timer); reject(err); });
+});
+const twelve = () => Array.from({ length: 12 }, (_, i) => schedule({ id: `s${i}`, prompt: `Task ${i}` }));
+type MountedTab = Awaited<ReturnType<typeof mount>>['tab'];
+const waitInView = (tab: MountedTab, id: string) => tab.waitForFunction((target: string) => {
+  const top = document.getElementById(target)?.getBoundingClientRect().top;
+  return window.scrollY > 0 && top !== undefined && top >= -1 && top < window.innerHeight;
+}, id);
+const waitSettledScrollY = (tab: MountedTab): Promise<number> => tab.evaluate(`new Promise((resolve) => {
+  let prev = -1, same = 0;
+  const tick = () => {
+    const y = window.scrollY;
+    if (y > 0 && y === prev && ++same >= 3) return resolve(y);
+    if (y !== prev) same = 0;
+    prev = y;
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+})`);
+
+test('a linked section waits for an earlier section to finish loading before scrolling into view', async () => {
+  const e1Asked = gate(), e1Gate = gate();
+  const { tab } = await mount('own', async (_method, url) => {
+    if (url.pathname.endsWith('/agents')) return { body: { agents: [{ id: 'e1', name: 'Casey' }, { id: 'e2', name: 'Robin' }] } };
+    if (url.searchParams.get('agent_employee_id') === 'e1') { e1Asked.open(); await e1Gate.ready; return { body: listOf(twelve()) }; }
+    return { body: listOf([schedule({ prompt: 'Robin prompt' })], { agent: { id: 'e2', name: 'Robin', own_program: true, can_add: true } }) };
+  }, null, '#schedules-e2', '<div style="height:1200px"></div><div id="root"></div>');
+  try {
+    await within(e1Asked.ready, 'e1 request');
+    await tab.getByText('Robin prompt').waitFor();
+    await tab.waitForTimeout(100);
+    assert.equal(await tab.evaluate(() => window.scrollY), 0);
+    e1Gate.open();
+    await tab.getByText('Task 11').waitFor();
+    await waitInView(tab, 'schedules-e2');
+  } finally {
+    e1Gate.open();
+    await tab.unrouteAll({ behavior: 'ignoreErrors' });
+    await tab.close();
+  }
+});
+
+test('scrolling or pressing a key before an earlier section settles cancels the automatic jump', async () => {
+  for (const kind of ['wheel', 'keydown'] as const) {
+    const e1Asked = gate(), e1Gate = gate();
+    const { tab } = await mount('own', async (_method, url) => {
+      if (url.pathname.endsWith('/agents')) return { body: { agents: [{ id: 'e1', name: 'Casey' }, { id: 'e2', name: 'Robin' }] } };
+      if (url.searchParams.get('agent_employee_id') === 'e1') { e1Asked.open(); await e1Gate.ready; return { body: listOf(twelve()) }; }
+      return { body: listOf([schedule({ prompt: 'Robin prompt' })], { agent: { id: 'e2', name: 'Robin', own_program: true, can_add: true } }) };
+    }, null, '#schedules-e2', '<div style="height:2000px"></div><div id="root"></div>');
+    try {
+      await within(e1Asked.ready, `${kind}: e1 request`);
+      await tab.getByText('Robin prompt').waitFor();
+      assert.equal(await tab.evaluate(() => window.scrollY), 0);
+      if (kind === 'wheel') { await tab.mouse.move(200, 200); await tab.mouse.wheel(0, 300); }
+      else { await tab.keyboard.press('PageDown'); }
+      const leftAt = await within(waitSettledScrollY(tab), `${kind}: scroll settling`);
+      e1Gate.open();
+      await tab.getByText('Task 11').waitFor();
+      await tab.waitForTimeout(150);
+      const after = await tab.evaluate(() => ({ y: window.scrollY, top: document.getElementById('schedules-e2')!.getBoundingClientRect().top, h: window.innerHeight }));
+      assert.equal(after.y, leftAt, `${kind}: scrollY moved after user interaction`);
+      assert.ok(after.top > after.h, `${kind}: should not jump to #schedules-e2`);
+    } finally {
+      e1Gate.open();
+      await tab.unrouteAll({ behavior: 'ignoreErrors' });
+      await tab.close();
+    }
+  }
+  let failAgents = true;
+  const { tab, errors } = await mount('own', (_method, url) => {
+    if (url.pathname.endsWith('/agents')) {
+      return failAgents ? { status: 500, body: {} } : { body: { agents: [{ id: 'e1', name: 'Casey' }, { id: 'e2', name: 'Robin' }] } };
+    }
+    if (url.searchParams.get('agent_employee_id') === 'e1') return { body: listOf(twelve()) };
+    return { body: listOf([schedule({ prompt: 'Robin prompt' })], { agent: { id: 'e2', name: 'Robin', own_program: true, can_add: true } }) };
+  }, null, '#schedules-e2', '<div style="height:200px"></div><div id="root"></div>');
+  try {
+    await tab.getByRole('alert').waitFor();
+    failAgents = false;
+    await tab.getByRole('button', { name: 'Try again' }).click();
+    await tab.getByText('Task 11').waitFor();
+    await tab.getByText('Robin prompt').waitFor();
+    await tab.waitForTimeout(150);
+    const after = await tab.evaluate(() => ({ y: window.scrollY, top: document.getElementById('schedules-e2')!.getBoundingClientRect().top, h: window.innerHeight }));
+    assert.equal(after.y, 0);
+    assert.ok(after.top > after.h);
+    assert.deepEqual(errors, []);
+  } finally {
+    await tab.unrouteAll({ behavior: 'ignoreErrors' });
+    await tab.close();
+  }
+});
+
+test('a linked section still scrolls into view when an earlier section fails or is hidden', async () => {
+  for (const e1Reply of [
+    { status: 500, body: {} },
+    { status: 403, body: { error: 'No', code: 'FORBIDDEN' } },
+    { body: listOf([], { agent: null }) },
+  ] as ApiReply[]) {
+    const e1Asked = gate(), e1Gate = gate();
+    const { tab } = await mount('own', async (_method, url) => {
+      if (url.pathname.endsWith('/agents')) {
+        return { body: { agents: [{ id: 'e0', name: 'Alex' }, { id: 'e1', name: 'Casey' }, { id: 'e2', name: 'Robin' }] } };
+      }
+      const id = url.searchParams.get('agent_employee_id');
+      if (id === 'e0') return { body: listOf(twelve(), { agent: { id: 'e0', name: 'Alex', own_program: true, can_add: true } }) };
+      if (id === 'e1') { e1Asked.open(); await e1Gate.ready; return e1Reply; }
+      return { body: listOf([schedule({ prompt: 'Robin prompt' })], { agent: { id: 'e2', name: 'Robin', own_program: true, can_add: true } }) };
+    }, null, '#schedules-e2');
+    try {
+      await within(e1Asked.ready, 'e1 request');
+      await tab.getByText('Task 11').waitFor();
+      await tab.getByText('Robin prompt').waitFor();
+      assert.equal(await tab.evaluate(() => window.scrollY), 0);
+      e1Gate.open();
+      await waitInView(tab, 'schedules-e2');
+    } finally {
+      e1Gate.open();
+      await tab.unrouteAll({ behavior: 'ignoreErrors' });
+      await tab.close();
+    }
+  }
+});
+
+test('a hidden or failed linked target leaves scroll at the top without errors', async () => {
+  for (const [e2Reply, absent] of [
+    [{ status: 403, body: { error: 'No', code: 'FORBIDDEN' } }, true],
+    [{ status: 404, body: { error: 'No', code: 'NOT_FOUND' } }, true],
+    [{ body: listOf([], { agent: null }) }, true],
+    [{ status: 500, body: {} }, false],
+  ] as Array<[ApiReply, boolean]>) {
+    const { tab, errors } = await mount('own', (_method, url) => {
+      if (url.pathname.endsWith('/agents')) return { body: { agents: [{ id: 'e1', name: 'Casey' }, { id: 'e2', name: 'Robin' }] } };
+      if (url.searchParams.get('agent_employee_id') === 'e1') return { body: listOf(twelve()) };
+      return e2Reply;
+    }, null, '#schedules-e2');
+    try {
+      await tab.getByText('Task 11').waitFor();
+      if (absent) await tab.waitForFunction(() => document.getElementById('schedules-e2') === null);
+      else await tab.locator('#schedules-e2').getByRole('alert').waitFor();
+      await tab.waitForTimeout(150);
+      assert.equal(await tab.evaluate(() => window.scrollY), 0);
+      if (absent) assert.equal(await tab.locator('#schedules-e2').count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await tab.unrouteAll({ behavior: 'ignoreErrors' });
+      await tab.close();
+    }
+  }
 });
 
 test('a mention of an agent with signs in its name reads as the name, in the room and in the thread', async () => {

@@ -12,6 +12,7 @@ import { logId } from './log-metadata.js';
  *   - Failure recovery: agent reasons about alternatives on step failure
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { canonicalCapabilityJson } from '@deft/shared';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
@@ -86,6 +87,8 @@ export interface PlanStep {
     | 'skipped_due_to_failure';
   result?: any;
   error?: string;
+  /** Set when execution has already moved past this step's failure. */
+  failure_passed?: true;
   /** M7 (rule C4): set once a document tool's step keeps references only (documentStepForStorage). */
   content_omitted?: true;
 }
@@ -179,15 +182,15 @@ function planWorkAllowedSql() {
   })})`;
 }
 
-async function planMayRun(orgId: string, planId: string): Promise<boolean> {
-  const [permitted] = await db.select({ id: agentPlans.id }).from(agentPlans).where(and(
+async function planMayRun(orgId: string, planId: string, executor: Pick<typeof db, 'select'> = db): Promise<boolean> {
+  const [permitted] = await executor.select({ id: agentPlans.id }).from(agentPlans).where(and(
     eq(agentPlans.org_id, orgId), eq(agentPlans.id, planId), planWorkAllowedSql(),
   ));
   return permitted !== undefined;
 }
 
-export async function assertPlanMayRun(orgId: string, planId: string) {
-  if (!await planMayRun(orgId, planId)) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
+export async function assertPlanMayRun(orgId: string, planId: string, executor: Pick<typeof db, 'select'> = db) {
+  if (!await planMayRun(orgId, planId, executor)) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
 }
 
 /**
@@ -446,7 +449,7 @@ function conditionValue(condition: Record<string, unknown>): { value?: unknown }
  * `description`, `tool`, `params`, `depends_on` and `condition`, each only in
  * its own type (a condition's value capped, consult confirm C5), and only
  * for a `stored` step, the fields the executor and the routes write
- * (`status`, `result`, `error`, `content_omitted`, `approved_by_user_id`):
+ * (`status`, `result`, `error`, `content_omitted`, `failure_passed`, `approved_by_user_id`):
  * a caller sets none of them (consult confirm C5). Every other key is
  * dropped, so no text survives in a field nothing reviews. A step that isn't
  * an object is returned as it is.
@@ -467,6 +470,7 @@ function allowlistedStep(step: unknown, system: 'caller' | 'stored'): unknown {
     if (typeof step.error === 'string') out.error = step.error;
     if ('result' in step && step.result !== undefined) out.result = step.result;
     if (step.content_omitted === true) out.content_omitted = true;
+    if (step.failure_passed === true) out.failure_passed = true;
     if (typeof step.approved_by_user_id === 'string') out.approved_by_user_id = step.approved_by_user_id;
   }
   return out;
@@ -896,6 +900,25 @@ function begunStepsWaitAgainSql() {
     from jsonb_array_elements(${agentPlans.steps}) with ordinality listed(step, place))`;
 }
 
+// Older plans only record which failures were passed through the cursor.
+// Preserve that information before an edit or a progress write moves it.
+export function stepsWithPassedFailures(steps: PlanStep[], cursor: number): PlanStep[] {
+  return steps.map((step, i) => step?.status === 'failed' && i < cursor
+    ? { ...step, failure_passed: true }
+    : step);
+}
+
+function isSettledPlanStep(step: PlanStep): boolean {
+  return step.status === 'completed' || step.status === 'skipped'
+    || step.status === 'skipped_due_to_failure'
+    || (step.status === 'failed' && step.failure_passed === true);
+}
+
+export function earliestUnfinishedStepIndex(steps: readonly PlanStep[]): number {
+  const index = steps.findIndex((step) => !isSettledPlanStep(step));
+  return index < 0 ? steps.length : index;
+}
+
 export async function executePlan(
   planId: string,
   orgId: string,
@@ -1114,31 +1137,34 @@ async function executePlanUnlocked(
   userId: string,
   onEvent?: (event: PlanEvent) => void,
 ): Promise<void> {
+  const scope = planScope(planId, orgId, userId);
+
   // 1. Load plan
-  const [plan] = await db
+  const [initialPlan] = await db
     .select()
     .from(agentPlans)
-    .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), eq(agentPlans.user_id, userId)))
+    .where(scope)
     .limit(1);
 
-  if (!plan) throw new Error(`Plan ${planId} not found`);
-  if (plan.status !== 'approved' && plan.status !== 'executing') {
+  if (!initialPlan) throw new Error(`Plan ${planId} not found`);
+  if (initialPlan.status !== 'approved' && initialPlan.status !== 'executing') {
     // Duplicate queued workers are serialized by the plan lock. Once the
     // first has paused or finished, a follower has no remaining work.
-    if (plan.status === 'paused' || plan.status === 'completed' || plan.status === 'failed') return;
-    throw new Error(`Plan ${planId} cannot be executed in status '${plan.status}'`);
+    if (initialPlan.status === 'paused' || initialPlan.status === 'completed' || initialPlan.status === 'failed') return;
+    throw new Error(`Plan ${planId} cannot be executed in status '${initialPlan.status}'`);
   }
 
   // 2. Load trust level
   let trustLevel: TrustLevel = 'standard';
-  if (plan.agent_employee_id) {
-    const employeePolicy = await getActiveAgentToolPolicy(orgId, plan.agent_employee_id);
+  if (initialPlan.agent_employee_id) {
+    const employeePolicy = await getActiveAgentToolPolicy(orgId, initialPlan.agent_employee_id);
     if (!employeePolicy || !await planMayRun(orgId, planId)) {
       // Trying again would change nothing, so it says why it waits (resuming asks the same again).
-      await db.update(agentPlans)
+      const [paused] = await db.update(agentPlans)
         .set({ status: 'paused', error: PLAN_EMPLOYEE_UNAVAILABLE_ERROR, steps: begunStepsWaitAgainSql(), updated_at: new Date() })
-        .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), inArray(agentPlans.status, ['approved', 'executing'])));
-      onEvent?.({ type: 'plan:pause', data: { reason: 'agent_unavailable' } });
+        .where(and(scope, inArray(agentPlans.status, ['approved', 'executing'])))
+        .returning({ id: agentPlans.id });
+      if (paused) onEvent?.({ type: 'plan:pause', data: { reason: 'agent_unavailable' } });
       return;
     }
     trustLevel = employeePolicy.trustLevel;
@@ -1153,17 +1179,20 @@ async function executePlanUnlocked(
     }
   }
 
-  // 3. Set status to executing
-  await db
+  // 3. Claim plan into executing only while it is still approved or executing,
+  // and work from the claimed row so steps and context are current.
+  const [plan] = await db
     .update(agentPlans)
     .set({ status: 'executing', updated_at: new Date() })
-    .where(eq(agentPlans.id, planId));
+    .where(and(scope, inArray(agentPlans.status, ['approved', 'executing'])))
+    .returning();
+  if (!plan) return;
 
   // Every document step and its context entry rebuilt from the allowlist,
   // whenever the plan was stored (I2); a step not yet run keeps the literals
   // written for it (fix round 2). The first progress write below stores it so.
   const rebuilt = planWithDocumentReferences({ steps: plan.steps, context: plan.context, status: plan.status }, { literals: true, freeText: true });
-  const steps = rebuilt.steps as PlanStep[];
+  const steps = stepsWithPassedFailures(rebuilt.steps as PlanStep[], plan.current_step ?? 0);
   const context: PlanContext = (rebuilt.context as PlanContext) ?? {};
   const planStepIds: ReadonlySet<string> = new Set(steps.map((candidate) => candidate.id));
   // M7 (rule C4): a document tool's full result, for this run's later steps
@@ -1202,6 +1231,8 @@ async function executePlanUnlocked(
   const settledPlan = () => planWithDocumentReferences({ steps, context }, { freeText: true });
   const completeStep = (step: PlanStep, ranWith: Record<string, any>, result: unknown) => {
     step.status = 'completed';
+    delete step.error;
+    delete step.failure_passed;
     liveResults[step.id] = { result };
     const kept = documentStepForStorage(step.tool, ranWith, result);
     if (kept) {
@@ -1219,7 +1250,7 @@ async function executePlanUnlocked(
   // M7 fix round 5: a plan stored before the rule still never hands a draft step to an employee.
   const draftStepsRefused = steps.some((candidate) => isDraftTextAction(candidate.tool))
     && await draftStepsWouldReachEmployee(orgId, plan.user_id, plan.agent_employee_id);
-  const startIdx = plan.current_step ?? 0;
+  const startIdx = earliestUnfinishedStepIndex(steps);
   const failFast = plan.fail_fast === true;
   const rollbackOnFail = plan.rollback_on_fail === true;
   // Task 3.10 — if the plan is bound to a task, progress events carry the
@@ -1247,16 +1278,24 @@ async function executePlanUnlocked(
     });
   };
 
+  const updateIfExecuting = async (
+    values: Partial<typeof agentPlans.$inferInsert>,
+    event: PlanEvent,
+  ): Promise<void> => {
+    if (await updateExecutingPlan(planId, orgId, userId, values)) onEvent?.(event);
+    else await emitCurrentExternalStop(planId, orgId, userId, onEvent, event.stepId);
+  };
+
   for (let i = startIdx; i < steps.length; i++) {
-    // Check if plan was paused externally
+    // Check if plan was paused or aborted externally
     const [currentPlan] = await db
       .select({ status: agentPlans.status })
       .from(agentPlans)
-      .where(eq(agentPlans.id, planId))
+      .where(planScope(planId, orgId, userId))
       .limit(1);
 
-    if (currentPlan?.status === 'paused' || currentPlan?.status === 'failed') {
-      onEvent?.({ type: 'plan:pause', data: { reason: 'externally paused' } });
+    if (!currentPlan || currentPlan.status !== 'executing') {
+      emitExternalStop(onEvent, currentPlan?.status);
       return;
     }
 
@@ -1264,22 +1303,25 @@ async function executePlanUnlocked(
     // Keep step results separate from the plan's room and task references.
     if (RESERVED_PLAN_CONTEXT_KEYS.has(step.id)) {
       const reserved = `Plan step id '${step.id}' is reserved`;
-      await db.update(agentPlans)
-        .set({ status: 'paused', error: reserved, updated_at: new Date() })
-        .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId)));
-      onEvent?.({ type: 'plan:pause', stepId: step.id, data: { reason: 'approval_boundary_failed', error: reserved } });
+      await updateIfExecuting(
+        { status: 'paused', error: reserved },
+        { type: 'plan:pause', stepId: step.id, data: { reason: 'approval_boundary_failed', error: reserved } },
+      );
       return;
     }
 
     // A plan given to an agent looks at nothing more, its conditions included,
     // once its maker may not give the agent work. Asked again when the step starts.
     if (plan.agent_employee_id) {
-      const mayGoOn = await claimPlanStep(planId, orgId);
+      const mayGoOn = await claimPlanStep(planId, orgId, userId);
       if (mayGoOn !== 'ok') {
-        onEvent?.({ type: 'plan:pause', data: { reason: CLAIM_REFUSED[mayGoOn] } });
+        emitClaimRefusal(onEvent, mayGoOn);
         return;
       }
     }
+
+    // A newly inserted step can precede work that already finished.
+    if (isSettledPlanStep(step)) continue;
 
     // CONN-A1 (fix round 1): a plan stored before write_canvas was retired
     // stops at that step whatever gates it. Its dependencies and condition
@@ -1298,7 +1340,11 @@ async function executePlanUnlocked(
       if (!allDepsCompleted) {
         step.status = 'failed';
         step.error = 'Dependencies not met';
-        await updatePlanProgress(planId, steps, context, i);
+        step.failure_passed = true;
+        if (!await updatePlanProgress(planId, orgId, userId, steps, context, i + 1)) {
+          await emitCurrentExternalStop(planId, orgId, userId, onEvent, step.id);
+          return;
+        }
         onEvent?.({ type: 'step:fail', stepId: step.id, data: { error: step.error } });
         continue;
       }
@@ -1310,15 +1356,22 @@ async function executePlanUnlocked(
       const shouldRun = evaluateCondition(step.condition, readableContext());
       if (!shouldRun) {
         step.status = 'skipped';
-        await updatePlanProgress(planId, steps, context, i);
+        if (!await updatePlanProgress(planId, orgId, userId, steps, context, i + 1)) {
+          await emitCurrentExternalStop(planId, orgId, userId, onEvent, step.id);
+          return;
+        }
         onEvent?.({ type: 'step:skip', stepId: step.id });
         continue;
       }
     }
 
     // Mark step running (announced only after the step's claim, below)
+    const originalParams = step.params;
     step.status = 'running';
-    await updatePlanProgress(planId, steps, context, i);
+    if (!await updatePlanProgress(planId, orgId, userId, steps, context, i)) {
+      await emitCurrentExternalStop(planId, orgId, userId, onEvent, step.id);
+      return;
+    }
 
     try {
       // CONN-A1: a plan stored before write_canvas was retired stops at that
@@ -1389,9 +1442,9 @@ async function executePlanUnlocked(
       // Check 13: the step starts only while the plan is executing and its
       // creator still reads its rooms, checked under the creator's room-access
       // lock, so a loss cannot commit between this check and the start.
-      const claim = await claimPlanStep(planId, orgId);
+      const claim = await claimPlanStep(planId, orgId, userId);
       if (claim !== 'ok') {
-        onEvent?.({ type: 'plan:pause', data: { reason: CLAIM_REFUSED[claim] } });
+        emitClaimRefusal(onEvent, claim);
         return;
       }
       onEvent?.({ type: 'step:start', stepId: step.id });
@@ -1482,21 +1535,28 @@ async function executePlanUnlocked(
 
         if (execResult.success) {
           completeStep(step, resolvedParams, execResult.result);
-          delete step.error;
         } else if (execResult.requiresApproval) {
           step.status = 'waiting_approval';
           step.error = execResult.error;
-          await updatePlanProgress(planId, steps, context, i, 'paused');
-          onEvent?.({
-            type: 'plan:pause',
-            stepId: step.id,
-            data: {
-              reason: 'approval_required',
-              tool: step.tool,
-              action_id: execResult.actionId,
-              approval_tier: execResult.approvalTier,
-            },
-          });
+          const waitingOutcome = await recordWaitingApprovalProgress(planId, orgId, userId, steps, context, i, step);
+          if (waitingOutcome === 'waiting') {
+            onEvent?.({
+              type: 'plan:pause',
+              stepId: step.id,
+              data: {
+                reason: 'approval_required',
+                tool: step.tool,
+                action_id: execResult.actionId,
+                approval_tier: execResult.approvalTier,
+              },
+            });
+          } else {
+            emitExternalStop(
+              onEvent,
+              waitingOutcome === 'paused' ? 'paused' : waitingOutcome === 'aborted' ? 'failed' : undefined,
+              step.id,
+            );
+          }
           return;
         } else if (execResult.error === CONNECTED_TOOL_UNAVAILABLE_ERROR) {
           throw new PlanApprovalBoundaryError(CONNECTED_TOOL_UNAVAILABLE_ERROR);
@@ -1505,18 +1565,25 @@ async function executePlanUnlocked(
         }
       }
 
-      await updatePlanProgress(planId, steps, context, i + 1);
+      const progressOutcome = await recordCompletedStepProgress(planId, orgId, userId, steps, context, i, step, originalParams);
       onEvent?.({ type: 'step:complete', stepId: step.id, data: step.result });
       emitTaskProgress(i, step.description, 'completed');
+      if (progressOutcome !== 'executing') {
+        emitExternalStop(
+          onEvent,
+          progressOutcome === 'paused' ? 'paused' : progressOutcome === 'aborted' ? 'failed' : undefined,
+        );
+        return;
+      }
 
     } catch (err) {
       const errorMsg = (err as Error).message;
       // DFX3: nothing more happens for a plan whose creator lost a room (no
       // progress, no recovery, no fail-fast rollback), even when the step
       // failed before its claim.
-      const stillCurrent = await claimPlanStep(planId, orgId).catch(() => 'stopped' as const);
+      const stillCurrent = await claimPlanStep(planId, orgId, userId).catch(() => 'stopped' as const);
       if (stillCurrent !== 'ok') {
-        onEvent?.({ type: 'plan:pause', stepId: step.id, data: { reason: CLAIM_REFUSED[stillCurrent] } });
+        emitClaimRefusal(onEvent, stillCurrent, step.id);
         return;
       }
       emitTaskProgress(i, step.description, 'failed', errorMsg);
@@ -1524,22 +1591,11 @@ async function executePlanUnlocked(
       if (err instanceof PlanApprovalBoundaryError) {
         step.status = 'failed';
         step.error = errorMsg;
-        await db
-          .update(agentPlans)
-          .set({
-            steps,
-            context,
-            current_step: i,
-            status: 'paused',
-            error: errorMsg,
-            updated_at: new Date(),
-          })
-          .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId)));
-        onEvent?.({
-          type: 'plan:pause',
-          stepId: step.id,
-          data: { reason: 'approval_boundary_failed', error: errorMsg },
-        });
+        delete step.failure_passed;
+        await updateIfExecuting(
+          { steps, context, current_step: i, status: 'paused', error: errorMsg },
+          { type: 'plan:pause', stepId: step.id, data: { reason: 'approval_boundary_failed', error: errorMsg } },
+        );
         return;
       }
 
@@ -1550,30 +1606,15 @@ async function executePlanUnlocked(
         step.status = 'failed';
         step.error = errorMsg;
         for (let j = i + 1; j < steps.length; j++) {
-          steps[j]!.status = 'skipped_due_to_failure';
+          if (!isSettledPlanStep(steps[j]!)) steps[j]!.status = 'skipped_due_to_failure';
         }
         if (rollbackOnFail) {
           await rollbackCompletedSteps(steps.slice(0, i), orgId);
         }
-        await db
-          .update(agentPlans)
-          .set({
-            ...settledPlan(),
-            current_step: i,
-            status: 'failed',
-            error: errorMsg,
-            updated_at: new Date(),
-          })
-          .where(eq(agentPlans.id, planId));
-        onEvent?.({
-          type: 'plan:fail',
-          stepId: step.id,
-          data: {
-            reason: 'fail_fast',
-            error: errorMsg,
-            rolled_back: rollbackOnFail,
-          },
-        });
+        await updateIfExecuting(
+          { ...settledPlan(), current_step: i, status: 'failed', error: errorMsg },
+          { type: 'plan:fail', stepId: step.id, data: { reason: 'fail_fast', error: errorMsg, rolled_back: rollbackOnFail } },
+        );
         return;
       }
 
@@ -1603,20 +1644,23 @@ async function executePlanUnlocked(
         if (recovery.text.includes('ESCALATE')) {
           step.status = 'failed';
           step.error = errorMsg;
-          await updatePlanProgress(planId, steps, context, i, 'paused');
-          onEvent?.({
-            type: 'plan:pause',
-            stepId: step.id,
-            data: { reason: 'step_failed_escalated', error: errorMsg },
-          });
+          delete step.failure_passed;
+          await updateIfExecuting(
+            { steps, context, current_step: i, status: 'paused' },
+            { type: 'plan:pause', stepId: step.id, data: { reason: 'step_failed_escalated', error: errorMsg } },
+          );
           return;
         }
 
         // Agent provided an alternative — mark step as failed but continue
         step.status = 'failed';
         step.error = errorMsg;
+        step.failure_passed = true;
         context[step.id] = { result: { error: errorMsg, recovery: recovery.text } };
-        await updatePlanProgress(planId, steps, context, i + 1);
+        if (!await updatePlanProgress(planId, orgId, userId, steps, context, i + 1)) {
+          await emitCurrentExternalStop(planId, orgId, userId, onEvent, step.id);
+          return;
+        }
         onEvent?.({
           type: 'step:fail',
           stepId: step.id,
@@ -1626,12 +1670,11 @@ async function executePlanUnlocked(
         // Recovery itself failed — pause the plan
         step.status = 'failed';
         step.error = errorMsg;
-        await updatePlanProgress(planId, steps, context, i, 'paused');
-        onEvent?.({
-          type: 'plan:pause',
-          stepId: step.id,
-          data: { reason: 'step_failed', error: errorMsg },
-        });
+        delete step.failure_passed;
+        await updateIfExecuting(
+          { steps, context, current_step: i, status: 'paused' },
+          { type: 'plan:pause', stepId: step.id, data: { reason: 'step_failed', error: errorMsg } },
+        );
         return;
       }
     }
@@ -1644,11 +1687,10 @@ async function executePlanUnlocked(
   );
   if (failedSteps.length > 0) {
     const error = `${failedSteps.length} plan step${failedSteps.length === 1 ? '' : 's'} failed`;
-    await db
-      .update(agentPlans)
-      .set({ status: 'failed', ...settledPlan(), error, updated_at: new Date() })
-      .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId)));
-    onEvent?.({ type: 'plan:fail', data: { reason: 'step_failures', error } });
+    await updateIfExecuting(
+      { status: 'failed', ...settledPlan(), current_step: steps.length, error },
+      { type: 'plan:fail', data: { reason: 'step_failures', error } },
+    );
     return;
   }
 
@@ -1657,20 +1699,18 @@ async function executePlanUnlocked(
   );
   if (incompleteSteps.length > 0) {
     const error = `${incompleteSteps.length} plan step${incompleteSteps.length === 1 ? '' : 's'} remained incomplete`;
-    await db
-      .update(agentPlans)
-      .set({ status: 'paused', context, error, updated_at: new Date() })
-      .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId)));
-    onEvent?.({ type: 'plan:pause', data: { reason: 'incomplete_steps', error } });
+    await updateIfExecuting(
+      { status: 'paused', context, error },
+      { type: 'plan:pause', data: { reason: 'incomplete_steps', error } },
+    );
     return;
   }
 
   // All applicable steps completed or were conditionally skipped.
-  await db
-    .update(agentPlans)
-    .set({ status: 'completed', ...settledPlan(), error: null, updated_at: new Date() })
-    .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId)));
-  onEvent?.({ type: 'plan:complete' });
+  await updateIfExecuting(
+    { status: 'completed', ...settledPlan(), current_step: steps.length, error: null },
+    { type: 'plan:complete' },
+  );
 }
 
 // ─── Helpers ───
@@ -1746,7 +1786,66 @@ async function rollbackCompletedSteps(
 const RESERVED_PLAN_CONTEXT_KEYS = new Set(['source_message_id', 'task_id', 'origin_task_id', 'created_via']);
 
 /** Why a plan went no further, as its live event says it. */
-const CLAIM_REFUSED = { stopped: 'externally paused', room_lost: 'source_room_access_lost', agent_unavailable: 'agent_unavailable' } as const;
+const CLAIM_REFUSED = { room_lost: 'source_room_access_lost', agent_unavailable: 'agent_unavailable' } as const;
+
+type ClaimPlanStepResult = 'ok' | 'paused' | 'aborted' | 'stopped' | keyof typeof CLAIM_REFUSED;
+
+const planScope = (planId: string, orgId: string, userId: string): SQL =>
+  and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), eq(agentPlans.user_id, userId))!;
+
+async function updateExecutingPlan(
+  planId: string,
+  orgId: string,
+  userId: string,
+  values: Partial<typeof agentPlans.$inferInsert>,
+): Promise<boolean> {
+  const [updated] = await db
+    .update(agentPlans)
+    .set({ ...values, updated_at: new Date() })
+    .where(and(planScope(planId, orgId, userId), eq(agentPlans.status, 'executing')))
+    .returning({ id: agentPlans.id });
+  return Boolean(updated);
+}
+
+function emitExternalStop(
+  onEvent: ((event: PlanEvent) => void) | undefined,
+  status: string | undefined,
+  stepId?: string,
+): void {
+  if (status === 'paused') {
+    onEvent?.({ type: 'plan:pause', ...(stepId ? { stepId } : {}), data: { reason: 'externally paused' } });
+  } else if (status === 'failed') {
+    onEvent?.({ type: 'plan:fail', ...(stepId ? { stepId } : {}), data: { reason: 'externally aborted' } });
+  }
+}
+
+async function emitCurrentExternalStop(
+  planId: string,
+  orgId: string,
+  userId: string,
+  onEvent: ((event: PlanEvent) => void) | undefined,
+  stepId?: string,
+): Promise<void> {
+  if (!onEvent) return;
+  const [current] = await db
+    .select({ status: agentPlans.status })
+    .from(agentPlans)
+    .where(planScope(planId, orgId, userId))
+    .limit(1);
+  emitExternalStop(onEvent, current?.status, stepId);
+}
+
+function emitClaimRefusal(
+  onEvent: ((event: PlanEvent) => void) | undefined,
+  result: Exclude<ClaimPlanStepResult, 'ok'>,
+  stepId?: string,
+): void {
+  if (result === 'paused') emitExternalStop(onEvent, 'paused', stepId);
+  else if (result === 'aborted') emitExternalStop(onEvent, 'failed', stepId);
+  else if (result === 'room_lost' || result === 'agent_unavailable') {
+    onEvent?.({ type: 'plan:pause', ...(stepId ? { stepId } : {}), data: { reason: CLAIM_REFUSED[result] } });
+  }
+}
 
 /**
  * Check 13: whether the next step may start. Under the creator's room-access
@@ -1756,49 +1855,165 @@ const CLAIM_REFUSED = { stopped: 'externally paused', room_lost: 'source_room_ac
  * executing, so an abort is never undone), and a step that had not begun waits again. A loss that commits after this
  * returns lets this step finish, as an approval made before a loss does.
  */
-async function claimPlanStep(planId: string, orgId: string): Promise<'ok' | keyof typeof CLAIM_REFUSED> {
+async function claimPlanStep(planId: string, orgId: string, userId: string): Promise<ClaimPlanStepResult> {
+  const scope = planScope(planId, orgId, userId);
   const [given] = await db.select({ makerId: agentPlans.user_id, agentId: agentPlans.agent_employee_id }).from(agentPlans)
-    .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId))).limit(1);
-  const mayGiveWork = !given?.agentId || await personMayGiveAgentWork(orgId, given.makerId, given.agentId);
+    .where(scope).limit(1);
+  if (!given) return 'stopped';
+  const mayGiveWork = !given.agentId || await personMayGiveAgentWork(orgId, given.makerId, given.agentId);
   return db.transaction(async (tx) => {
     const [owner] = await tx.select({ userId: agentPlans.user_id }).from(agentPlans)
-      .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId))).limit(1);
+      .where(scope).limit(1);
     if (!owner) return 'stopped';
     await lockPlanRoomAccess(tx, orgId, owner.userId, planId);
     const [current] = await tx
       .select({ status: agentPlans.status, mayRun: planWorkAllowedSql(), keepsRooms: sql<boolean>`${planCreatorKeepsRoomsSql()}` })
       .from(agentPlans)
-      .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId)))
+      .where(scope)
       .limit(1);
-    if (!current || current.status !== 'executing') return 'stopped';
+    if (!current) return 'stopped';
+    if (current.status !== 'executing') {
+      if (current.status === 'paused') {
+        // Reset an unstarted step marked running before the pause took effect.
+        await tx.update(agentPlans)
+          .set({ steps: begunStepsWaitAgainSql(), updated_at: new Date() })
+          .where(and(scope, eq(agentPlans.status, 'paused')));
+        return 'paused';
+      }
+      return current.status === 'failed' ? 'aborted' : 'stopped';
+    }
     if (current.keepsRooms && current.mayRun && mayGiveWork) return 'ok';
-    await tx.update(agentPlans)
+    const [paused] = await tx.update(agentPlans)
       .set({
         status: 'paused', error: current.keepsRooms ? PLAN_EMPLOYEE_UNAVAILABLE_ERROR : PLAN_ROOM_LOST_ERROR, updated_at: new Date(),
         steps: begunStepsWaitAgainSql(),
       })
-      .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), eq(agentPlans.status, 'executing')));
-    return current.keepsRooms ? 'agent_unavailable' : 'room_lost';
+      .where(and(scope, eq(agentPlans.status, 'executing')))
+      .returning({ id: agentPlans.id });
+    if (paused) return current.keepsRooms ? 'agent_unavailable' : 'room_lost';
+    const [latest] = await tx.select({ status: agentPlans.status }).from(agentPlans).where(scope).limit(1);
+    return latest?.status === 'paused' ? 'paused' : latest?.status === 'failed' ? 'aborted' : 'stopped';
+  });
+}
+
+function mergeCompletedStep(
+  storedSteps: unknown,
+  storedContext: unknown,
+  completedStep: PlanStep,
+  completedContextEntry: { result: any } | undefined,
+  currentStep: number,
+): { steps: PlanStep[]; context: PlanContext; current_step: number } | null {
+  if (!Array.isArray(storedSteps)) return null;
+  const stepIndex = storedSteps.findIndex((candidate) => isPlainRecord(candidate) && candidate.id === completedStep.id);
+  if (stepIndex === -1 || storedSteps[stepIndex].tool !== completedStep.tool) return null;
+  const nextSteps = stepsWithPassedFailures(storedSteps, currentStep).map((candidate, idx) => {
+    if (idx !== stepIndex || !isPlainRecord(candidate)) return candidate as PlanStep;
+    const merged: Record<string, unknown> = { ...candidate, status: 'completed' };
+    delete merged.error;
+    delete merged.failure_passed;
+    if (completedStep.result !== undefined) merged.result = completedStep.result;
+    if (completedStep.content_omitted === true) {
+      merged.params = completedStep.params;
+      merged.content_omitted = true;
+    }
+    return merged as unknown as PlanStep;
+  });
+  const nextContext: PlanContext = isPlainRecord(storedContext) ? { ...(storedContext as PlanContext) } : {};
+  if (completedContextEntry !== undefined && !RESERVED_PLAN_CONTEXT_KEYS.has(completedStep.id)) {
+    nextContext[completedStep.id] = completedContextEntry;
+  }
+  // Keep the cursor at the earliest unfinished step so a late completion
+  // never jumps past new pending work inserted before it.
+  return {
+    steps: nextSteps,
+    context: nextContext,
+    current_step: earliestUnfinishedStepIndex(nextSteps),
+  };
+}
+
+/**
+ * Persist a step that has already completed. While executing, stores full run
+ * progress; if the plan was paused, aborted, or resumed while this step ran,
+ * merges only this step's completion without changing status or overwriting
+ * later edits.
+ */
+async function recordCompletedStepProgress(
+  planId: string,
+  orgId: string,
+  userId: string,
+  steps: PlanStep[],
+  context: PlanContext,
+  stepIndex: number,
+  completedStep: PlanStep,
+  originalParams: PlanStep['params'],
+): Promise<'executing' | 'paused' | 'aborted' | 'stopped'> {
+  if (await updateExecutingPlan(planId, orgId, userId, { steps, context, current_step: stepIndex + 1 })) return 'executing';
+  const scope = planScope(planId, orgId, userId);
+  return db.transaction(async (tx) => {
+    const [current] = await tx.select().from(agentPlans).where(scope).for('update');
+    if (!current) return 'stopped';
+    if (current.status === 'paused' || current.status === 'failed' || current.status === 'approved') {
+      // A paused plan can be edited while the old step finishes. A new
+      // instruction under the same id must not inherit the old result.
+      const stored = Array.isArray(current.steps) && current.steps.find((s) => s?.id === completedStep.id);
+      if (current.status !== 'failed' && (!stored || !isDeepStrictEqual(stored.params, originalParams))) {
+        return current.status === 'paused' ? 'paused' : 'stopped';
+      }
+      const merged = mergeCompletedStep(current.steps, current.context, completedStep, context[completedStep.id], current.current_step);
+      if (merged) {
+        // Keep ended plans free of literal document text when merging progress.
+        const toStore = current.status === 'failed'
+          ? planWithDocumentReferences({ steps: merged.steps, context: merged.context }, { freeText: true })
+          : { steps: merged.steps, context: merged.context };
+        await tx.update(agentPlans)
+          .set({ steps: toStore.steps, context: toStore.context, current_step: merged.current_step, updated_at: new Date() })
+          .where(and(scope, eq(agentPlans.status, current.status)));
+      }
+      return current.status === 'paused' ? 'paused' : current.status === 'failed' ? 'aborted' : 'stopped';
+    }
+    return 'stopped';
+  });
+}
+
+/**
+ * Persist a step waiting for approval without reopening an aborted or settled
+ * plan or overwriting concurrent edits to other steps while paused.
+ */
+async function recordWaitingApprovalProgress(
+  planId: string,
+  orgId: string,
+  userId: string,
+  steps: PlanStep[],
+  context: PlanContext,
+  stepIndex: number,
+  waitingStep: PlanStep,
+): Promise<'waiting' | 'paused' | 'aborted' | 'stopped'> {
+  if (await updateExecutingPlan(planId, orgId, userId, { steps, context, current_step: stepIndex, status: 'paused' })) return 'waiting';
+  const scope = planScope(planId, orgId, userId);
+  return db.transaction(async (tx) => {
+    const [current] = await tx.select().from(agentPlans).where(scope).for('update');
+    if (!current) return 'stopped';
+    if (current.status === 'paused' && Array.isArray(current.steps)) {
+      const nextSteps = current.steps.map((candidate) => (
+        isPlainRecord(candidate) && candidate.id === waitingStep.id
+          && candidate.tool === waitingStep.tool && isDeepStrictEqual(candidate.params, waitingStep.params)
+          ? { ...candidate, status: 'waiting_approval', ...(waitingStep.error ? { error: waitingStep.error } : {}) }
+          : candidate
+      ));
+      await tx.update(agentPlans).set({ steps: nextSteps, updated_at: new Date() }).where(and(scope, eq(agentPlans.status, 'paused')));
+      return 'paused';
+    }
+    return current.status === 'failed' ? 'aborted' : 'stopped';
   });
 }
 
 async function updatePlanProgress(
   planId: string,
+  orgId: string,
+  userId: string,
   steps: PlanStep[],
   context: PlanContext,
   currentStep: number,
-  status?: string,
-): Promise<void> {
-  const updates: Record<string, any> = {
-    steps,
-    context,
-    current_step: currentStep,
-    updated_at: new Date(),
-  };
-  if (status) updates.status = status;
-
-  await db
-    .update(agentPlans)
-    .set(updates)
-    .where(eq(agentPlans.id, planId));
+): Promise<boolean> {
+  return updateExecutingPlan(planId, orgId, userId, { steps, context, current_step: currentStep });
 }

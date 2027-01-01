@@ -304,14 +304,14 @@ dashboardRoutes.get('/', async (c) => {
           .orderBy(...projectOrder);
         if (myProjects.length > 0) widen();
 
-        // One statement for all of them, over the tasks this person may see. Their own (mine) are always among those:
-        // a task's assignee may see it (lib/task-visibility.ts).
+        // Count visible tasks once per project, including shared assignments in My Tasks.
+        // The person's shared assignments are read once for the whole count, not looked up for each task.
         const counts = myProjects.length > 0
           ? await db.select({
               project_id: tasks.project_id,
               total: sql<number>`count(*)::int`,
               done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
-              mine: sql<number>`(count(*) filter (where ${tasks.assignee_id} = ${user.id}))::int`,
+              mine: sql<number>`(count(*) filter (where ${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id})))::int`,
             })
               .from(tasks)
               .where(and(

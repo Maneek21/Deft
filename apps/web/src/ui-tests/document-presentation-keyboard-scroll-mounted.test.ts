@@ -138,13 +138,38 @@ for (const [label, viewport] of [
       (document.querySelectorAll('dialog')[0] as HTMLElement | undefined)?.focus();
     });
 
-    // Space, PageDown/PageUp, and Home/End keep navigating slides, and arrows do nothing on a slide that fits.
-    await page.keyboard.press('Space');
+    // Record defaultPrevented on window (bubble phase, after React's root listener).
+    await page.evaluate(() => {
+      (window as any).__lastKey = null;
+      window.addEventListener('keydown', (e: KeyboardEvent) => {
+        (window as any).__lastKey = { key: e.key, defaultPrevented: e.defaultPrevented };
+      });
+    });
+
+    // Modified ArrowDown (Ctrl/Alt/Meta) is not taken and does not scroll the long slide.
+    for (const combo of ['Control+ArrowDown', 'Alt+ArrowDown', 'Meta+ArrowDown']) {
+      await page.keyboard.press(combo);
+      assert.equal(await stage.evaluate((el: HTMLElement) => el.scrollTop), 0, `${combo} does not scroll the slide`);
+      assert.equal(await page.evaluate(() => (window as any).__lastKey?.defaultPrevented), false, `${combo} is not taken`);
+    }
+
+    // ArrowRight still advances from a long overflowing slide to the next slide.
     const slideTwo = page.locator('section[aria-label="Slide 2 of 2"]');
+    await page.keyboard.press('ArrowRight');
+    await slideTwo.waitFor();
+    await page.keyboard.press('ArrowLeft');
+    await stage.waitFor();
+
+    // Space, PageDown/PageUp, and Home/End keep navigating slides; on a slide that fits,
+    // ArrowDown alone and ArrowUp alone do not scroll and do not take the key.
+    await page.keyboard.press('Space');
     await slideTwo.waitFor();
     await page.keyboard.press('ArrowDown');
+    assert.equal(await slideTwo.evaluate((el: HTMLElement) => el.scrollTop), 0, 'ArrowDown alone does not scroll a slide that fits');
+    assert.equal(await page.evaluate(() => (window as any).__lastKey?.defaultPrevented), false, 'ArrowDown is not taken on a slide that fits');
     await page.keyboard.press('ArrowUp');
-    assert.equal(await slideTwo.evaluate((el: HTMLElement) => el.scrollTop), 0, 'a slide that fits does not scroll');
+    assert.equal(await slideTwo.evaluate((el: HTMLElement) => el.scrollTop), 0, 'ArrowUp alone does not scroll a slide that fits');
+    assert.equal(await page.evaluate(() => (window as any).__lastKey?.defaultPrevented), false, 'ArrowUp is not taken on a slide that fits');
     await page.keyboard.press('PageUp');
     await stage.waitFor();
     await page.keyboard.press('PageDown');

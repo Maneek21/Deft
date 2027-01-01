@@ -7,7 +7,14 @@ import {
 } from '@deft/shared/modules';
 import { buildActionGraph } from './agent-action-graph.js';
 import type { CompiledActionDraft, ProposedAgentAction } from './agent-action-proposals.js';
-import { deftyModuleActor, getModuleSchema, listModuleSummaries } from './module-service.js';
+import { db } from './db.js';
+import { isModuleError } from './module-errors.js';
+import {
+  deftyModuleActor,
+  getModuleSchema,
+  listModuleSummaries,
+  requireModuleInstallationWriteAccessWithExecutor,
+} from './module-service.js';
 import { getActiveOrgMembership } from './org-membership.js';
 import { isGuestRole } from './people-visibility-sql.js';
 import { onlyMembersRead, type DeftyAudience } from './defty-audience.js';
@@ -18,6 +25,7 @@ import {
 } from './module-record-bulk-create.js';
 
 type CsvImportTarget = {
+  installationId: string;
   moduleId: string;
   moduleName: string;
   moduleSlug: string;
@@ -213,8 +221,9 @@ async function resolveTarget(actor: ReturnType<typeof deftyModuleActor>, prompt:
     const schema = await getModuleSchema(actor, summary.module_id);
     for (const collection of schema.manifest.collections) {
       targets.push({
+        installationId: summary.installation_id,
         moduleId: summary.module_id,
-        moduleName: summary.name,
+        moduleName: schema.manifest.name,
         moduleSlug: summary.slug,
         manifestDigest: schema.manifest_digest,
         manifest: schema.manifest,
@@ -278,21 +287,40 @@ export async function compileMessageModuleCsvImport(params: {
   const actor = deftyModuleActor({ orgId: params.orgId, userId: params.userId, role: membership.role });
   const resolved = await resolveTarget(actor, params.promptContent, named);
   if (!resolved.target) return clarificationDraft(resolved.clarification!);
+  const target = resolved.target;
+  // Keep read-only apps in the choice. Check the selected installation
+  // before preparing rows, and ask again if its schema has changed.
+  const unavailable = 'This CSV cannot be imported as requested. Ask me in a direct message and I can say why.';
+  try {
+    const writable = await db.transaction((tx) => requireModuleInstallationWriteAccessWithExecutor(
+      tx, actor, { installationId: target.installationId },
+    ));
+    if (writable.module_id !== target.moduleId || writable.slug !== target.moduleSlug
+      || writable.manifest_digest !== target.manifestDigest) {
+      return clarificationDraft(named ? 'The app changed. Please ask me to import the CSV again.' : unavailable);
+    }
+  } catch (error) {
+    if (!isModuleError(error)) throw error;
+    if (!named) return clarificationDraft(unavailable);
+    return clarificationDraft(error.code === 'MODULE_ACCESS_DENIED'
+      ? 'Agent write access is not turned on for this app.'
+      : 'This app is unavailable for import. Check the app and try again.');
+  }
   try {
     const parsed = parseCsv(file.content);
-    const rows = compileCsvRows(parsed, resolved.target.manifest, resolved.target.collectionKey);
+    const rows = compileCsvRows(parsed, target.manifest, target.collectionKey);
     const batchKey = `csv_import_${createHash('sha256')
-      .update(`${params.messageId}:${file.id}:${resolved.target.moduleId}:${resolved.target.collectionKey}`)
+      .update(`${params.messageId}:${file.id}:${target.moduleId}:${target.collectionKey}`)
       .digest('hex')
       .slice(0, 32)}`;
     const baseAction: ProposedAgentAction = {
       action: MODULE_RECORD_BULK_CREATE_ACTION,
       params: {
-        module_id: resolved.target.moduleId,
-        module_name: resolved.target.moduleName,
-        collection_key: resolved.target.collectionKey,
-        collection_name: resolved.target.collectionName,
-        expected_manifest_digest: resolved.target.manifestDigest,
+        module_id: target.moduleId,
+        module_name: target.moduleName,
+        collection_key: target.collectionKey,
+        collection_name: target.collectionName,
+        expected_manifest_digest: target.manifestDigest,
         source_file_name: file.filename,
         rows: rows.map((data) => ({ data })),
         idempotency_key: batchKey,
@@ -302,7 +330,7 @@ export async function compileMessageModuleCsvImport(params: {
       tool_use_id: null,
       source: 'deterministic_csv_import',
     };
-    const summary = `I prepared an import of ${rows.length} ${named ? `${resolved.target.collectionName} ` : ''}record${rows.length === 1 ? '' : 's'} from ${file.filename} for approval.`;
+    const summary = `I prepared an import of ${rows.length} ${named ? `${target.collectionName} ` : ''}record${rows.length === 1 ? '' : 's'} from ${file.filename} for approval.`;
     const graph = buildActionGraph([baseAction], params.messageId, summary);
     const node = graph.actions[0]!;
     const action = {

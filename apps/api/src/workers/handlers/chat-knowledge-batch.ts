@@ -557,6 +557,7 @@ Rules:
       ],
       maxTokens: 700,
       orgConfig,
+      orgId,
     });
     // Any model: a fence, a line around the object or a <think> block is read past (lib/model-json.ts).
     const parsed = parseModelJsonObject(response.text) as Partial<EpisodeClassification>;

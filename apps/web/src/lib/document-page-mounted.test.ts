@@ -66,12 +66,14 @@ let bundled: { js: string; css: string } | null = null;
 async function bundle(): Promise<{ js: string; css: string }> {
   if (bundled) return bundled;
   const page = path.join(web, 'src/app/(app)/d/[documentId]/page.tsx');
+  const driveDetailPage = path.join(web, 'src/app/(app)/drive/[driveId]/page.tsx');
   const auth = path.join(web, 'src/lib/auth-context.tsx');
   const result = await build({
     stdin: {
       contents: `import { createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import DocumentRoute from ${JSON.stringify(page)};
+import DriveDetailPage from ${JSON.stringify(driveDetailPage)};
 import { AuthProvider } from ${JSON.stringify(auth)};
 import { usePathname } from 'next/navigation';
 import { Toasts } from ${JSON.stringify(path.join(web, 'src/components/toast.tsx'))};
@@ -88,9 +90,18 @@ window.__deftTestParams = { documentId: 'doc1' };
 // Any other address is another page of the app: the document's page closes, the tab stays.
 const Menu = () => { const [mobileOpen, setMobileOpen] = useState(false); window.__deftOpenMenu = () => setMobileOpen(true); return useAuth().user && window.__deftSideMenu ? createElement(Sidebar, { spaces: [], activeSpaceId: null, onSelectSpace() {}, presence: new Map(), mobileOpen, setMobileOpen }) : null; };
 const Who = () => { const { user, login } = useAuth(); return window.__deftSideMenu ? createElement('button', { onClick: () => login('next@deft.test', 'x').catch(() => {}) }, user ? 'Here: ' + user.name : 'Nobody') : null; };
-const Screen = () => (usePathname().startsWith('/d/') ? createElement(DocumentRoute) : createElement('p', null, 'Another page'));
+const Outside = () => (window.__deftOutsideControl ? createElement('button', { type: 'button', 'data-outside-control': '' }, 'Outside control') : null);
+const Screen = () => {
+  const pathname = usePathname();
+  if (pathname.startsWith('/d/')) return createElement(DocumentRoute);
+  if (window.__deftMountDrive && pathname.startsWith('/drive/')) {
+    window.__deftTestParams = { driveId: decodeURIComponent(pathname.slice('/drive/'.length)) };
+    return createElement(DriveDetailPage);
+  }
+  return createElement('p', null, 'Another page');
+};
 // The app's messages, as its layout shows them around every page.
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Menu), createElement(Who), createElement(Screen), createElement('div', { style: { position: 'fixed', bottom: 0, right: 0, width: 360, zIndex: 50 } }, createElement(Toasts), createElement(LostChangesNotice)), createElement(CopyByHand)));`,
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Menu), createElement(Who), createElement(Outside), createElement(Screen), createElement('div', { style: { position: 'fixed', bottom: 0, right: 0, width: 360, zIndex: 50 } }, createElement(Toasts), createElement(LostChangesNotice)), createElement(CopyByHand)));`,
       resolveDir: web,
       loader: 'tsx',
     },
@@ -398,6 +409,16 @@ type Options = {
   theme?: 'dark' | 'light';
   /** POST /api/documents response. */
   createDocument?: (body: unknown) => Reply | Promise<Reply>;
+  /** Mount the real DriveDetailPage when navigating to /drive/:id. */
+  mountDrive?: boolean;
+  /** Render a focusable control outside the page to test focus non-stealing. */
+  outsideControl?: boolean;
+  /** DELETE /api/documents/doc1 response. */
+  deleteDocument?: () => Reply | Promise<Reply>;
+  /** GET /api/drives/:id response. */
+  driveDetail?: (driveId: string) => Reply | Promise<Reply>;
+  /** GET /api/drives/:id/trash response. */
+  driveTrash?: (driveId: string) => Reply | Promise<Reply>;
 };
 
 /** A share row as GET /api/documents/:id/shares answers it. */
@@ -508,6 +529,20 @@ async function open(browser: any, width: number, options: Options = {}) {
       }
       return send(200, { notes_move_pending: false, drives: options.drives ?? [driveRow({})] });
     }
+    if (url.pathname === '/api/documents/doc1' && method === 'DELETE' && options.deleteDocument) {
+      return reply(await options.deleteDocument());
+    }
+    const driveDetailMatch = /^\/api\/drives\/([^/]+)$/.exec(url.pathname);
+    if (driveDetailMatch && method === 'GET' && options.driveDetail) {
+      return reply(await options.driveDetail(decodeURIComponent(driveDetailMatch[1]!)));
+    }
+    const driveTrashMatch = /^\/api\/drives\/([^/]+)\/trash$/.exec(url.pathname);
+    if (driveTrashMatch && method === 'GET' && options.driveTrash) {
+      return reply(await options.driveTrash(decodeURIComponent(driveTrashMatch[1]!)));
+    }
+    if (url.pathname === '/api/documents/favorites' && method === 'GET' && options.mountDrive) {
+      return send(200, { documents: [] });
+    }
     const driveTreeMatch = /^\/api\/drives\/([^/]+)\/tree$/.exec(url.pathname);
     if (driveTreeMatch && method === 'GET' && options.driveTree) {
       return reply(await options.driveTree(decodeURIComponent(driveTreeMatch[1]!)));
@@ -567,6 +602,8 @@ async function open(browser: any, width: number, options: Options = {}) {
     localStorage.setItem('deft-refresh-token', access);
   }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
   if (options.sideMenu) await tab.evaluate(() => { (window as any).__deftSideMenu = true; });
+  if (options.mountDrive) await tab.evaluate(() => { (window as any).__deftMountDrive = true; });
+  if (options.outsideControl) await tab.evaluate(() => { (window as any).__deftOutsideControl = true; });
   await tab.addScriptTag({ content: js });
   if (options.ready !== null) await tab.getByText(options.ready ?? 'Ship the checkout redesign.').waitFor();
   return { tab, errors, restores, sockets, requests, externalRequests, versionReads, versionPaths };
@@ -6833,6 +6870,123 @@ test('mounted: Present keeps closed and untitled fold-outs collapsed on slides a
       assert.deepEqual(errors, [], `${width}: zero page errors`);
       await tab.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: deleting an open subpage lands on the drive page with heading focused and does not steal focus', async () => {
+  const browser = await launch();
+  try {
+    const subpageDoc = {
+      id: 'doc1',
+      title: 'Child spec',
+      parent_document_id: 'parent1',
+      breadcrumb: [
+        { type: 'drive', id: 'd1', title: 'Engineering' },
+        { type: 'document', id: 'parent1', title: 'Parent spec' },
+        { type: 'document', id: 'doc1', title: 'Child spec' },
+      ],
+    };
+    const driveDetail = {
+      drive: { id: 'd1', name: 'Engineering', icon: null, kind: 'open', role: 'edit' },
+    };
+    const treeBody = {
+      folders: [],
+      documents: [
+        { id: 'parent1', title: 'Parent spec', icon: null, folder_id: null, parent_document_id: null, position: 0, updated_at: '2026-11-26T00:00:00Z', last_edited_at: null, last_edited_by: null },
+      ],
+    };
+
+    // 1. Deleting an open subpage lands on /drive/d1 with the drive heading focused (tabIndex -1).
+    let releaseDrive1!: () => void;
+    const driveGate1 = new Promise<void>((resolve) => { releaseDrive1 = resolve; });
+    let markDriveRequested1!: () => void;
+    const driveRequested1 = new Promise<void>((resolve) => { markDriveRequested1 = resolve; });
+    const landed = await open(browser, 1280, {
+      document: subpageDoc,
+      mountDrive: true,
+      outsideControl: true,
+      deleteDocument: () => ({ status: 200, body: { success: true } }),
+      driveDetail: async () => {
+        markDriveRequested1();
+        await driveGate1;
+        return { status: 200, body: driveDetail };
+      },
+      driveTree: () => ({ status: 200, body: treeBody }),
+      driveTrash: () => ({ status: 200, body: { items: [], folders: [] } }),
+    });
+    await landed.tab.getByRole('button', { name: 'More actions' }).click();
+    await landed.tab.getByRole('menuitem', { name: 'Delete' }).click();
+    const deleteDialog1 = landed.tab.getByRole('dialog', { name: 'Delete this document?' });
+    await deleteDialog1.waitFor();
+    await deleteDialog1.getByRole('button', { name: 'Delete', exact: true }).click();
+    await driveRequested1;
+    releaseDrive1();
+    await landed.tab.getByRole('heading', { name: 'Engineering', level: 1 }).waitFor();
+    const focused1 = await landed.tab.evaluate(() => ({
+      tag: document.activeElement?.tagName ?? null,
+      text: document.activeElement?.textContent?.trim() ?? null,
+      tabIndex: document.activeElement instanceof HTMLElement ? document.activeElement.tabIndex : null,
+    }));
+    assert.equal(focused1.tag, 'H1', `expected drive heading focus after deleting open subpage, got ${JSON.stringify(focused1)}`);
+    assert.equal(focused1.text, 'Engineering');
+    assert.equal(focused1.tabIndex, -1);
+    assert.deepEqual(landed.errors, []);
+    await landed.tab.close();
+
+    // 2. If the user already moved focus while the drive page is loading, landing must not steal focus.
+    let releaseDrive2!: () => void;
+    const driveGate2 = new Promise<void>((resolve) => { releaseDrive2 = resolve; });
+    let markDriveRequested2!: () => void;
+    const driveRequested2 = new Promise<void>((resolve) => { markDriveRequested2 = resolve; });
+    const noSteal = await open(browser, 1280, {
+      document: subpageDoc,
+      mountDrive: true,
+      outsideControl: true,
+      deleteDocument: () => ({ status: 200, body: { success: true } }),
+      driveDetail: async () => {
+        markDriveRequested2();
+        await driveGate2;
+        return { status: 200, body: driveDetail };
+      },
+      driveTree: () => ({ status: 200, body: treeBody }),
+      driveTrash: () => ({ status: 200, body: { items: [], folders: [] } }),
+    });
+    await noSteal.tab.getByRole('button', { name: 'More actions' }).click();
+    await noSteal.tab.getByRole('menuitem', { name: 'Delete' }).click();
+    const deleteDialog2 = noSteal.tab.getByRole('dialog', { name: 'Delete this document?' });
+    await deleteDialog2.waitFor();
+    await deleteDialog2.getByRole('button', { name: 'Delete', exact: true }).click();
+    await driveRequested2;
+    await noSteal.tab.locator('[data-outside-control]').focus();
+    assert.equal(await noSteal.tab.evaluate(() => document.activeElement?.textContent), 'Outside control');
+    releaseDrive2();
+    await noSteal.tab.getByRole('heading', { name: 'Engineering', level: 1 }).waitFor();
+    await noSteal.tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await noSteal.tab.evaluate(() => document.activeElement?.textContent), 'Outside control', 'must not steal focus after user moved focus');
+    assert.deepEqual(noSteal.errors, []);
+    await noSteal.tab.close();
+
+    // 3. Normal navigation to the drive page (not via delete) does not move focus to the heading.
+    const normal = await open(browser, 1280, {
+      document: subpageDoc,
+      mountDrive: true,
+      outsideControl: true,
+      driveDetail: () => ({ status: 200, body: driveDetail }),
+      driveTree: () => ({ status: 200, body: treeBody }),
+      driveTrash: () => ({ status: 200, body: { items: [], folders: [] } }),
+    });
+    await normal.tab.locator('[data-outside-control]').focus();
+    await normal.tab.evaluate(() => {
+      window.history.pushState(null, '', '/drive/d1');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await normal.tab.getByRole('heading', { name: 'Engineering', level: 1 }).waitFor();
+    await normal.tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await normal.tab.evaluate(() => document.activeElement?.textContent), 'Outside control', 'normal navigation must not focus drive heading');
+    assert.deepEqual(normal.errors, []);
+    await normal.tab.close();
   } finally {
     await browser.close();
   }

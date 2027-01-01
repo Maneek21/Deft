@@ -5,6 +5,7 @@ import { wikiOpsLog, wikiPages } from '@deft/db/schema';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, canWriteMemoryScope } from '../lib/guest-org-memory.js';
 import { guardedSpaceIdSql, readableSpaceIdsSubquerySql } from '../lib/wiki-provenance.js';
+import { decisionPagination } from '../lib/pagination.js';
 
 export const decisionRoutes = new Hono();
 
@@ -13,8 +14,14 @@ decisionRoutes.get('/', async (c) => {
   const user = c.get('user');
   const query = c.req.query('query');
   const spaceId = c.req.query('space_id');
-  const page = parseInt(c.req.query('page') || '1', 10);
-  const limit = Math.min(parseInt(c.req.query('limit') || '20', 10), 100);
+  const pagination = decisionPagination.safeParse({
+    page: c.req.query('page') || '1',
+    limit: c.req.query('limit') || '20',
+  });
+  if (!pagination.success) {
+    return c.json({ error: 'Invalid pagination parameters', code: 'VALIDATION_ERROR' }, 400);
+  }
+  const { page, limit } = pagination.data;
   const offset = (page - 1) * limit;
 
   const conditions: any[] = [

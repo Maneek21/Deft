@@ -107,3 +107,22 @@ export async function ensureMyDrive(drives: DriveListItem[], client: DriveClient
 export function pageAccess(role: MemberRole | null): { canEdit: boolean; canManage: boolean } {
   return { canEdit: role === 'edit' || role === 'full', canManage: role === 'full' };
 }
+
+/** One-shot focus handoff when deleting an open document lands the caller on its drive page. */
+let pendingDriveLandingFocus: { path: string; at: number } | null = null;
+const DRIVE_LANDING_FOCUS_TTL_MS = 10_000;
+
+export function markDriveDeleteLanding(path: string) {
+  pendingDriveLandingFocus = { path, at: Date.now() };
+}
+
+export function consumeDriveDeleteLanding(path: string): boolean {
+  if (!pendingDriveLandingFocus) return false;
+  if (Date.now() - pendingDriveLandingFocus.at > DRIVE_LANDING_FOCUS_TTL_MS) {
+    pendingDriveLandingFocus = null;
+    return false;
+  }
+  if (pendingDriveLandingFocus.path !== path) return false;
+  pendingDriveLandingFocus = null;
+  return true;
+}

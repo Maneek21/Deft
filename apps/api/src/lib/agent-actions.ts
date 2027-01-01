@@ -44,7 +44,7 @@ import {
 } from './mcp-tools.js';
 import { capabilityService } from './capability-service.js';
 import { APP_RUN_LEGACY_MCP_CUTOVER_ENABLED } from './env.js';
-import { resolveAssigneeWithMatches } from './resolve-assignee.js';
+import { assigneeRefusal, resolveAssignableAssigneeId, resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { addTaskLink, detectBlocksCycle } from './task-dependency.js';
 import { dispatchAgentEmployeeTask } from './dispatch-agent-task.js';
 import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
@@ -56,7 +56,8 @@ import { resolveSpaceTarget } from './resolve-space-target.js';
 import { startTaskRules } from './task-rules.js';
 import { createTaskBundle, loadCommittedTaskBundleRows, summarizeCreatedTaskBundle } from './task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError } from './task-bulk-update.js';
-import { spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from './task-recurrence-service.js';
+import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from './task-recurrence-service.js';
+import { holdAccounts, runWithHeldAccounts, tasksStillOpen } from './task-held.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from './task-status-machine.js';
 import { isTaskPriority, isTaskStatus, TASK_STATUS_MESSAGE } from './task-priority.js';
@@ -128,6 +129,7 @@ import { visibleTaskCondition } from './task-visibility.js';
 import { canAddTasksToProjectSql, visibleProjectSql } from './project-visibility.js';
 import { PLAN_TASK_NEEDS_PROJECT, projectForTask, taskAddRefusal } from './resolve-project-target.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { guardNewWikiPageSlug, insertWikiPageWithRetry, newWikiPageBaseSlug } from './wiki-page-slug.js';
 import { resolveReadableRoom } from './retrieve-context.js';
 import {
   employeeProjectAccessAllows,
@@ -2330,16 +2332,28 @@ export async function executeAction(
         const invalidTransitionError: { value: string | null } = { value: null };
         let updatedTaskRow: typeof tasks.$inferSelect = existing;
         let nextTask: SpawnNextRecurringTaskResult | undefined;
-        await db.transaction(async (tx) => {
-          const lockQuery = tx
-            .select()
-            .from(tasks)
-            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
-          const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
-            // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-            ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
-            : await lockQuery;
-          if (!locked || locked.is_deleted) return;
+        const recurrenceAssigneeId = isRecurrenceTerminalStatus(params.new_status) && existing.recurrence
+          ? existing.assignee_id
+          : null;
+        await runWithHeldAccounts(
+          (fn) => db.transaction(fn),
+          [userId, recurrenceAssigneeId],
+          async (tx, held, needAccounts) => {
+            const lockQuery = tx
+              .select()
+              .from(tasks)
+              .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
+            const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
+              // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+              ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
+              : await lockQuery;
+            if (!locked || locked.is_deleted) return;
+            if (isRecurrenceTerminalStatus(params.new_status) && locked.recurrence
+              && locked.assignee_id && !held.has(locked.assignee_id)) {
+              needAccounts([locked.assignee_id]);
+            }
+            const open = (await tasksStillOpen(tx, orgId, userId, [taskId])).get(taskId);
+            if (!open || open.project_deleted) return;
           lockedTaskFound = true;
           oldStatus = locked.status;
           updatedTaskRow = locked;
@@ -2379,7 +2393,8 @@ export async function executeAction(
           await startTaskRules(tx, {
             orgId, actorUserId: userId, changes: [{ taskId, start: 'task.status_changed', status: params.new_status }],
           });
-        });
+          },
+        );
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
         if (invalidTransitionError.value) return { success: false, result: null, error: invalidTransitionError.value };
         if (nextTask?.nextTaskId) emitOrgTaskEvent(orgId, 'task:created', { id: nextTask.nextTaskId, project_id: updatedTaskRow.project_id });
@@ -2584,9 +2599,11 @@ export async function executeAction(
         let oldAssigneeId: string | null = existing.assignee_id;
         let assigneeChanged = false;
         let lockedTaskFound = false;
+        let assigneeRefused = false;
         let nextAssignmentRevisionId: string | null = null;
         let removedAdditionalAssignee = false;
         await db.transaction(async (tx) => {
+          await holdAccounts(tx, [userId, newAssigneeId]);
           const lockQuery = tx
             .select({ assignee_id: tasks.assignee_id })
             .from(tasks)
@@ -2595,11 +2612,17 @@ export async function executeAction(
             ? await (lockQuery as { for: (mode: 'update') => Promise<Array<{ assignee_id: string | null }>> }).for('update')
             : await lockQuery;
           if (!locked) return;
+          const open = (await tasksStillOpen(tx, orgId, userId, [taskId])).get(taskId);
+          if (!open || open.project_deleted) return;
           lockedTaskFound = true;
           oldAssigneeId = locked.assignee_id;
           if (newAssigneeId === locked.assignee_id) {
             // Concurrent writer already assigned this exact owner: leave the
             // live revision and any queued work untouched.
+            return;
+          }
+          if (!(await resolveAssignableAssigneeId(newAssigneeId, orgId, { visibleTo: userId, approvedIn: actionId }, tx))) {
+            assigneeRefused = true;
             return;
           }
           assigneeChanged = true;
@@ -2620,6 +2643,10 @@ export async function executeAction(
           }
           await startTaskRules(tx, { orgId, actorUserId: userId, changes: [{ taskId, start: 'task.assigned' }] });
         });
+        if (assigneeRefused) {
+          const { body } = await assigneeRefusal(newAssigneeId, orgId, { visibleTo: userId, approvedIn: actionId }, `User "${params.assignee_name}" not found in this org`);
+          return { success: false, result: null, error: body.error };
+        }
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
 
         // Resolve names for activity log
@@ -2789,20 +2816,9 @@ export async function executeAction(
           'concept' | 'entity' | 'decision' | 'resource' | 'procedure' | 'preference' | 'fact';
 
         const title = params.title as string;
-        const baseSlug = title.toLowerCase()
-          .replace(/[^a-z0-9\s-]/g, '')
-          .replace(/\s+/g, '-')
-          .replace(/-+/g, '-')
-          .replace(/^-|-$/g, '')
-          .slice(0, 80) || 'knowledge';
+        const baseSlug = newWikiPageBaseSlug(title, 'knowledge');
 
-        const [existingSlug] = await db.select({ id: wikiPages.id })
-          .from(wikiPages)
-          .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, baseSlug)))
-          .limit(1);
-        const slug = existingSlug ? `${baseSlug}-${Date.now().toString(36)}` : baseSlug;
-
-        const [entry] = await db
+        const entry = await insertWikiPageWithRetry(baseSlug, (slug) => db
           .insert(wikiPages)
           .values({
             org_id: orgId,
@@ -2815,14 +2831,15 @@ export async function executeAction(
             content: text,
             confidence: 1.0,
           })
-          .returning();
+          .onConflictDoNothing({ target: [wikiPages.org_id, wikiPages.slug] })
+          .returning());
 
         await db
           .update(agentActions)
           .set({
-            result: { knowledge_id: entry!.id, title, space: space.name },
+            result: { knowledge_id: entry.id, title, space: space.name },
             before_state: null,
-            after_state: { id: entry!.id, type: wikiType, title, space_id: space.id },
+            after_state: { id: entry.id, type: wikiType, title, space_id: space.id },
             executed_at: new Date(),
           })
           .where(eq(agentActions.id, actionId));
@@ -2833,13 +2850,13 @@ export async function executeAction(
           actorId: userId,
           action: 'add_knowledge',
           entityType: 'knowledge',
-          entityId: entry!.id,
+          entityId: entry.id,
           beforeState: null,
           afterState: { type: wikiType, title, space: space.name },
           metadata: { action_id: actionId },
         });
 
-        return { success: true, result: { knowledge_id: entry!.id, title, space: space.name } };
+        return { success: true, result: { knowledge_id: entry.id, title, space: space.name } };
       }
 
       case 'wiki_write':
@@ -3719,23 +3736,13 @@ export async function executeAction(
 
         if (isKnowledgePageTooLong(note.markdown)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
 
-        // Build a unique slug from the title.
-        const baseSlug = note.title.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').slice(0, 60) || 'untitled-note';
-        let slug = baseSlug;
-        let suffix = 1;
-        // Collision loop (bounded)
-        while (suffix < 50) {
-          const [collision] = await db
-            .select({ id: wikiPages.id })
-            .from(wikiPages)
-            .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug)))
-            .limit(1);
-          if (!collision) break;
-          suffix += 1;
-          slug = `${baseSlug}-${suffix}`;
-        }
+        // Build a unique slug from the title, keeping this path's own normalization.
+        const baseSlug = guardNewWikiPageSlug(
+          note.title.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').slice(0, 60),
+          'untitled-note',
+        );
 
-        const [page] = await db
+        const page = await insertWikiPageWithRetry(baseSlug, (slug) => db
           .insert(wikiPages)
           .values({
             org_id: orgId,
@@ -3747,13 +3754,14 @@ export async function executeAction(
             content: note.markdown,
             confidence: 0.8,
           })
-          .returning();
+          .onConflictDoNothing({ target: [wikiPages.org_id, wikiPages.slug] })
+          .returning(), 'numbered');
 
         await db
           .update(agentActions)
           .set({
-            result: { wiki_page_id: page!.id, slug: page!.slug } as any,
-            after_state: { wiki_page_id: page!.id, source_document_id: note.id } as any,
+            result: { wiki_page_id: page.id, slug: page.slug } as any,
+            after_state: { wiki_page_id: page.id, source_document_id: note.id } as any,
             executed_at: new Date(),
           })
           .where(eq(agentActions.id, actionId));
@@ -3764,13 +3772,13 @@ export async function executeAction(
           actorId: userId,
           action: 'note_to_wiki',
           entityType: 'wiki_page',
-          entityId: page!.id,
+          entityId: page.id,
           beforeState: null,
-          afterState: { title: note.title, slug, source_document_id: note.id } as any,
+          afterState: { title: note.title, slug: page.slug, source_document_id: note.id } as any,
           metadata: { action_id: actionId },
         });
 
-        return { success: true, result: { wiki_page_id: page!.id, slug: page!.slug, title: page!.title } };
+        return { success: true, result: { wiki_page_id: page.id, slug: page.slug, title: page.title } };
       }
 
       default:

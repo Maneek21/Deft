@@ -211,3 +211,41 @@ test('a template applied twice puts its tasks after the last one of the project,
     await fx.client.query('DELETE FROM task_templates WHERE id = $1', [template]);
   }
 });
+
+test('duplicating a task preserves its estimation without changing other duplicate fields', { skip }, async () => {
+  const createSized = await fx.request(fx.people.member, 'POST', `/api/projects/${project}/tasks`, {
+    title: 'Sized task',
+    description: 'Keep details',
+    priority: 'p1',
+    status: 'in_progress',
+  });
+  assert.equal(createSized.status, 201);
+  const created = await createSized.json() as { id: string };
+  const patchSized = await fx.request(fx.people.member, 'PATCH', `/api/tasks/${created.id}`, { estimation: 'm' });
+  assert.equal(patchSized.status, 200);
+  const sized = await patchSized.json() as { id: string; estimation: string | null };
+  assert.equal(sized.estimation, 'm');
+
+  const dupSizedRes = await fx.request(fx.people.member, 'POST', `/api/tasks/${sized.id}/duplicate`);
+  assert.equal(dupSizedRes.status, 201);
+  const dupSized = await dupSizedRes.json() as { id: string; title: string; status: string; priority: string; description: string | null; estimation: string | null };
+  assert.equal(dupSized.title, 'Sized task (copy)');
+  assert.equal(dupSized.status, 'backlog');
+  assert.equal(dupSized.priority, 'p1');
+  assert.equal(dupSized.description, 'Keep details');
+  assert.equal(dupSized.estimation, 'm');
+
+  const { rows: [dbSized] } = await fx.client.query('SELECT estimation FROM tasks WHERE id = $1', [dupSized.id]);
+  assert.equal(dbSized?.estimation, 'm');
+
+  const createUnsized = await fx.request(fx.people.member, 'POST', `/api/projects/${project}/tasks`, {
+    title: 'Unsized task',
+    status: 'todo',
+  });
+  assert.equal(createUnsized.status, 201);
+  const unsized = await createUnsized.json() as { id: string };
+  const dupUnsizedRes = await fx.request(fx.people.member, 'POST', `/api/tasks/${unsized.id}/duplicate`);
+  assert.equal(dupUnsizedRes.status, 201);
+  const dupUnsized = await dupUnsizedRes.json() as { id: string; estimation: string | null };
+  assert.equal(dupUnsized.estimation, null);
+});

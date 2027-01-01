@@ -465,7 +465,7 @@ test('an agent is told the name of a document only while it may read documents',
   const mentionsWere = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
   process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
   const title = `Doc arwsearch${orgId.slice(0, 8)}`;
-  const addKey = (id: string, scopes: string[]) => q(
+  const addAccess = (id: string, scopes: string[]) => q(
     `INSERT INTO mcp_tokens(id,org_id,agent_employee_id,principal_kind,name,token_hash,token_prefix,scopes,created_by)
      VALUES($1,$2,$3,'agent','Test',$1,$4,$5::text[],$6)`, [id, orgId, employeeId, id.slice(0, 8), scopes, owner]);
   const heartbeat = async () => JSON.stringify(await buildHeartbeatPrompt(employeeId));
@@ -486,9 +486,9 @@ test('an agent is told the name of a document only while it may read documents',
 
     // Its regular prompt is made for all of its keys.
     assert.equal(named(await heartbeat()), 'kind', 'no key');
-    await addKey(reads, ['read:workspace']);
+    await addAccess(reads, ['read:workspace']);
     assert.equal(named(await heartbeat()), 'name');
-    await addKey(plain, []);
+    await addAccess(plain, []);
     assert.equal(named(await heartbeat()), 'kind', 'one of two keys may not');
     await q('UPDATE mcp_tokens SET revoked_at = now() WHERE id = $1', [plain]);
     assert.equal(named(await heartbeat()), 'name');
@@ -500,5 +500,185 @@ test('an agent is told the name of a document only while it may read documents',
     await q('DELETE FROM mcp_tokens WHERE id = ANY($1)', [[reads, plain]]);
     await q('DELETE FROM messages WHERE id = $1', [message]);
     await q('DELETE FROM drive_members WHERE drive_id = $1', [driveId]);
+  }
+});
+
+test('documents of a team, in a project update and in the mentions stay without a name for an agent that may not read documents', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const q = (text: string, values: unknown[] = []) => client!.query(text, values);
+  const { teamContext } = await import('../src/lib/mcp-tools/team-context.js');
+  const { agentNativeMentionsSearch, agentNativeMentionsResolve } = await import('../src/lib/mcp-tools/native-mentions.js');
+  const { nativeMentionRef } = await import('@deft/shared');
+  const note = randomUUID(), moved = randomUUID();
+  const { latestProjectUpdateText } = await import('../src/lib/project-updates.js');
+  const { nativeMentionAgentSourceContext, rightsOfKey } = await import('../src/lib/native-mention-agent-reads.js');
+  const [link, project, update, access] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const mentionsWere = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  const title = `Doc arwsearch${orgId.slice(0, 8)}`;
+  type Rights = { token_id?: string; scopes?: string[] };
+  const older: Rights = {};
+  const without: Rights = { token_id: access, scopes: ['read:wiki', 'read:tasks', 'read:messages'] };
+  const withRight: Rights = { token_id: access, scopes: ['read:workspace'] };
+  const ctx = (own: Rights) => ({ org_id: orgId, employee_id: employeeId, employee_slug: '', trust_level: 'conservative', ...own }) as Parameters<typeof teamContext>[1];
+  const tells = {
+    team: async (own: Rights) => JSON.stringify(await teamContext({ team_id: teamId }, ctx(own))),
+    search: async (own: Rights) => JSON.stringify(await agentNativeMentionsSearch({ query: 'arwsearch' }, ctx(own))),
+    resolve: async (own: Rights) => {
+      const answer = await agentNativeMentionsResolve({ refs: [nativeMentionRef('document', docId)] }, ctx(own));
+      assert.doesNotMatch(JSON.stringify(answer), /current_source|Notes &/);
+      return JSON.stringify(answer);
+    },
+    source: async (own: Rights) => JSON.stringify(await nativeMentionAgentSourceContext({ orgId, userId: shadow, employeeId }, `See [[deft:document:${docId}]]`, rightsOfKey(own))),
+    update: async () => (await latestProjectUpdateText({ orgId, userId: shadow, role: 'member' } as Parameters<typeof latestProjectUpdateText>[0], project, { employeeId }))?.note ?? 'no update',
+  };
+  try {
+    await q('INSERT INTO drive_members(id,org_id,drive_id,principal_type,principal_id,role,added_by) VALUES($1,$2,$3,$4,$5,$6,$7)', [randomUUID(), orgId, driveId, 'user', shadow, 'view', owner]);
+    await q("INSERT INTO team_resources(id,org_id,team_id,resource_type,resource_id,created_by) VALUES($1,$2,$3,'document',$4,$5)", [link, orgId, teamId, docId, owner]);
+    await q("INSERT INTO note_document_map(id,org_id,source_type,source_id,target_type,target_id) VALUES($1,$2,'note',$3,'document',$4)", [randomUUID(), orgId, note, docId]);
+    await q("INSERT INTO team_resources(id,org_id,team_id,resource_type,resource_id,created_by,label) VALUES($1,$2,$3,'note',$4,$5,'Moved note')", [moved, orgId, teamId, note, owner]);
+    await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'Rollout',$3,$4)", [project, orgId, `R${project.slice(0, 5).toUpperCase()}`, owner]);
+    await q("INSERT INTO project_updates(id,org_id,project_id,author_id,health,note) VALUES($1,$2,$3,$4,'on_track',$5)", [update, orgId, project, owner, `<p>See [[deft:document:${docId}]] today</p>`]);
+
+    const told: Record<string, boolean[]> = {};
+    for (const name of ['team', 'search', 'resolve', 'source'] as const) {
+      told[name] = [];
+      for (const own of [withRight, without, older]) told[name]!.push((await tells[name](own)).includes(title));
+    }
+    // An update is told to the agent, not to one of its keys.
+    told.update = [];
+    await q(`INSERT INTO mcp_tokens(id,org_id,agent_employee_id,principal_kind,name,token_hash,token_prefix,scopes,created_by)
+      VALUES($1,$2,$3,'agent','Test',$1,$4,$5::text[],$6)`, [access, orgId, employeeId, access.slice(0, 8), ['read:workspace'], owner]);
+    told.update.push((await tells.update()).includes(title));
+    await q("UPDATE mcp_tokens SET scopes = '{}' WHERE id = $1", [access]);
+    told.update.push((await tells.update()).includes(title));
+    await q('DELETE FROM mcp_tokens WHERE id = $1', [access]);
+    told.update.push(await tells.update() !== 'See @Document today');
+    const only = [true, false, false];
+    assert.deepEqual(told, { team: only, search: only, resolve: only, source: only, update: only });
+    assert.match(await tells.team(withRight), /Moved note/);
+    assert.doesNotMatch(await tells.team(older), /Moved note/);
+  } finally {
+    if (mentionsWere === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = mentionsWere;
+    await q('DELETE FROM mcp_tokens WHERE id = $1', [access]);
+    await q('DELETE FROM project_updates WHERE id = $1', [update]);
+    await q('DELETE FROM projects WHERE id = $1', [project]);
+    await q('DELETE FROM team_resources WHERE id = ANY($1)', [[link, moved]]);
+    await q('DELETE FROM note_document_map WHERE org_id = $1 AND source_id = $2', [orgId, note]);
+    await q('DELETE FROM drive_members WHERE drive_id = $1', [driveId]);
+  }
+});
+
+test('send_message and message_post refuse hidden work-step reply targets like missing parents while normal replies work', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { humanMessagePost, humanSendMessage } = await import('../src/lib/mcp-tools/human/domains/chat.js');
+  const { executeSendMessage, messagePost, postingOnlyTargetRefusal, sendMessage } = await import('../src/lib/mcp-tools/writes.js');
+  const { POST_MESSAGES_ONLY_MARKER } = await import('../src/lib/agent-posting-only.js');
+
+  const q = (text: string, values: unknown[] = []) => client!.query(text, values);
+  const missingId = randomUUID();
+  const slug = `arw-bot-${employeeId.slice(0, 8)}`;
+  const humanCtx = { org_id: orgId, user_id: owner, role: 'owner' as const, scopes: ['read:messages', 'write:messages'] };
+  const empCtx = { org_id: orgId, employee_id: employeeId, employee_slug: slug, trust_level: 'autonomous' as const };
+  const createdIds: string[] = [];
+
+  try {
+    // 1. Human message_post (parent_id) and send_message (thread_id) refuse hidden work steps like missing parents.
+    const humanPostMissing = await humanMessagePost({ space_id: publicSpace, parent_id: missingId, content: 'SHOULD_NOT_SEND_hmp_missing' }, humanCtx);
+    assert.equal(humanPostMissing.isError, true);
+    for (const targetId of [hiddenRoot, hiddenReply]) {
+      const res = await humanMessagePost({ space_id: publicSpace, parent_id: targetId, content: `SHOULD_NOT_SEND_hmp_${targetId}` }, humanCtx);
+      assert.equal(res.isError, true, `human message_post must refuse ${targetId}`);
+      assert.equal(res.content[0]?.text, humanPostMissing.content[0]?.text);
+    }
+
+    const humanSendMissing = await humanSendMessage({ thread_id: missingId, content: 'SHOULD_NOT_SEND_hsm_missing' }, humanCtx);
+    assert.equal(humanSendMissing.isError, true);
+    for (const targetId of [hiddenRoot, hiddenReply]) {
+      const res = await humanSendMessage({ thread_id: targetId, content: `SHOULD_NOT_SEND_hsm_${targetId}` }, humanCtx);
+      assert.equal(res.isError, true, `human send_message must refuse ${targetId}`);
+      assert.equal(res.content[0]?.text, humanSendMissing.content[0]?.text);
+    }
+
+    // 2. Employee send_message (thread_id), executeSendMessage, postingOnlyTargetRefusal, and message_post (parent_id).
+    const empSendMissing = await sendMessage({ caller_employee_slug: slug, target: { thread_id: missingId }, content: 'SHOULD_NOT_SEND_esm_missing' }, empCtx);
+    assert.equal(empSendMissing.isError, true);
+    for (const targetId of [hiddenRoot, hiddenReply]) {
+      const res = await sendMessage({ caller_employee_slug: slug, target: { thread_id: targetId }, content: `SHOULD_NOT_SEND_esm_${targetId}` }, empCtx);
+      assert.equal(res.isError, true, `employee send_message must refuse ${targetId}`);
+      assert.equal(res.content[0]?.text, empSendMissing.content[0]?.text);
+    }
+
+    const execSendMissing = await executeSendMessage({ orgId, spaceId: publicSpace, content: 'SHOULD_NOT_SEND_exec_missing', parentId: missingId, ctx: empCtx }, { skipReceipt: true });
+    assert.equal(execSendMissing.isError, true);
+    for (const targetId of [hiddenRoot, hiddenReply]) {
+      const res = await executeSendMessage({ orgId, spaceId: publicSpace, content: `SHOULD_NOT_SEND_exec_${targetId}`, parentId: targetId, ctx: empCtx }, { skipReceipt: true });
+      assert.equal(res.isError, true, `executeSendMessage must refuse ${targetId}`);
+      assert.equal(res.content[0]?.text, execSendMissing.content[0]?.text.replace(missingId, targetId));
+    }
+
+    const empPostMissing = await messagePost({ caller_employee_slug: slug, space_id: publicSpace, parent_id: missingId, content: 'SHOULD_NOT_SEND_emp_missing' }, empCtx);
+    assert.equal(empPostMissing.isError, true);
+    for (const targetId of [hiddenRoot, hiddenReply]) {
+      const res = await messagePost({ caller_employee_slug: slug, space_id: publicSpace, parent_id: targetId, content: `SHOULD_NOT_SEND_emp_${targetId}` }, empCtx);
+      assert.equal(res.isError, true, `employee message_post must refuse ${targetId}`);
+      assert.equal(res.content[0]?.text, empPostMissing.content[0]?.text.replace(missingId, targetId));
+    }
+
+    // Posting-only pre-check also treats hidden thread_id identically to a missing thread_id.
+    await q('UPDATE agent_employees SET disabled_tools = $2::text[] WHERE id = $1', [employeeId, [POST_MESSAGES_ONLY_MARKER]]);
+    try {
+      const missingRefusal = await postingOnlyTargetRefusal('send_message', { target: { thread_id: missingId } }, empCtx);
+      assert.equal(missingRefusal, 'send_message: thread_id not found');
+      for (const targetId of [hiddenRoot, hiddenReply]) {
+        assert.equal(await postingOnlyTargetRefusal('send_message', { target: { thread_id: targetId } }, empCtx), missingRefusal);
+      }
+    } finally {
+      await q("UPDATE agent_employees SET disabled_tools = '{}'::text[] WHERE id = $1", [employeeId]);
+    }
+
+    // No orphaned replies or queued actions were created for any refused target.
+    const orphans = await q(
+      `SELECT count(*)::int AS n FROM messages
+       WHERE org_id = $1 AND (parent_id = ANY($2) OR content LIKE 'SHOULD_NOT_SEND_%')`,
+      [orgId, [hiddenRoot, hiddenReply, missingId]],
+    );
+    assert.equal(orphans.rows[0].n, 0, 'no orphaned reply may be stored');
+
+    // 3. Normal replies to visible root and visible reply remain unchanged.
+    for (const targetId of [threadRoot, visibleReply]) {
+      const hPost = await humanMessagePost({ space_id: publicSpace, parent_id: targetId, content: `human post reply ${targetId}` }, humanCtx);
+      assert.notEqual(hPost.isError, true, hPost.content[0]?.text);
+      const hPostId = JSON.parse(hPost.content[0]!.text).id as string;
+      createdIds.push(hPostId);
+
+      const hSend = await humanSendMessage({ thread_id: targetId, content: `human send reply ${targetId}` }, humanCtx);
+      assert.notEqual(hSend.isError, true, hSend.content[0]?.text);
+      const hSendId = JSON.parse(hSend.content[0]!.text).id as string;
+      createdIds.push(hSendId);
+
+      const ePost = await messagePost({ caller_employee_slug: slug, space_id: publicSpace, parent_id: targetId, content: `emp post reply ${targetId}` }, empCtx);
+      assert.notEqual(ePost.isError, true, ePost.content[0]?.text);
+      const ePostId = JSON.parse(ePost.content[0]!.text).id as string;
+      createdIds.push(ePostId);
+
+      const eSend = await sendMessage({ caller_employee_slug: slug, target: { thread_id: targetId }, content: `emp send reply ${targetId}` }, empCtx);
+      assert.notEqual(eSend.isError, true, eSend.content[0]?.text);
+      const eSendId = JSON.parse(eSend.content[0]!.text).message_id as string;
+      createdIds.push(eSendId);
+    }
+
+    const stored = await q('SELECT id, parent_id FROM messages WHERE id = ANY($1::text[])', [createdIds]);
+    assert.equal(stored.rows.length, createdIds.length);
+    for (const row of stored.rows) {
+      assert.equal(row.parent_id, threadRoot, `reply ${row.id} should attach to visible thread root`);
+    }
+  } finally {
+    await q('DELETE FROM action_receipts WHERE org_id = $1', [orgId]).catch(() => undefined);
+    await q('DELETE FROM agent_actions WHERE org_id = $1', [orgId]).catch(() => undefined);
+    await q('DELETE FROM job_queue WHERE org_id = $1', [orgId]).catch(() => undefined);
+    await q('DELETE FROM notifications WHERE org_id = $1', [orgId]).catch(() => undefined);
+    await q('DELETE FROM thread_reads WHERE parent_message_id = ANY($1)', [[threadRoot, hiddenRoot, hiddenReply]]).catch(() => undefined);
+    await q(`DELETE FROM messages WHERE org_id = $1 AND (id = ANY($2::text[]) OR content LIKE 'SHOULD_NOT_SEND_%')`, [orgId, createdIds]).catch(() => undefined);
   }
 });

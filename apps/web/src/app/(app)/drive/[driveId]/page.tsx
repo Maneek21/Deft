@@ -16,9 +16,11 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import { FolderPlus, HardDrive, Lock, Search, Settings, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { isComposingKey } from '@/lib/composing-key';
 import { useAuth } from '@/lib/auth-context';
 import { usePageTitle } from '@/lib/use-page-title';
 import {
+  consumeDriveDeleteLanding,
   driveKey,
   driveMembersKey,
   driveTrashKey,
@@ -158,6 +160,9 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
     .flatMap((m) => (m.kind ? [[m.id, m.kind] as const] : []))), [people.data]);
 
   const [folderName, setFolderName] = useState<string | null>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const newFolderButtonRef = useRef<HTMLButtonElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const [message, setMessage] = useState<string | null>(null);
   /** Said after a change that went through. */
   const [notice, setNotice] = useState<string | null>(null);
@@ -220,6 +225,14 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
 
   // A deep link to a tab the viewer may not see shows Documents; the param is dropped (replace, not push).
   const base = `/drive/${encodeURIComponent(driveId)}`;
+  const landingReady = drive.data !== undefined || adminPath || drive.error !== undefined;
+  useEffect(() => {
+    if (!landingReady) return;
+    if (!consumeDriveDeleteLanding(base)) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) return;
+    headingRef.current?.focus({ preventScroll: true });
+  }, [base, landingReady]);
   useEffect(() => {
     if (settled && requested !== null && requested !== tab) router.replace(base);
   }, [settled, requested, tab, base, router]);
@@ -271,8 +284,8 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
 
   const remove = (id: string) => run(async () => {
     const outcome = await driveWrite(() => api.delete(`/api/documents/${encodeURIComponent(id)}`), 'Could not delete the document');
-    setDeleting(null);
     await refreshDrive();
+    setDeleting(null);
     return outcome;
   });
 
@@ -280,8 +293,8 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
   const changeFolder = (request: () => Promise<Response>, fallback: string) => run(async () => {
     const outcome = await driveWrite<{ links_work_again?: boolean }>(request, fallback);
     if (outcome.ok && outcome.body.links_work_again) setNotice(LINKS_WORK_AGAIN);
-    setFolderDialog(null);
     await Promise.all([refreshDrive(), refreshFiles()]);
+    setFolderDialog(null);
     return outcome;
   });
   const folderPath = (id: string) => `/api/doc-folders/${encodeURIComponent(id)}`;
@@ -315,8 +328,8 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
   });
   const trashFile = (id: string) => run(async () => {
     const outcome = await driveWrite(() => api.delete(driveFileKey(id)), 'Could not delete the file');
-    setDeletingFile(null);
     await refreshFiles();
+    setDeletingFile(null);
     return outcome;
   });
   const restoreFile = (id: string) => run(async () => {
@@ -389,7 +402,7 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
             {icon ?? <HardDrive size={20} strokeWidth={1.5} />}
           </div>
           {/* A long name gets two lines before it is cut short, on a phone and on a laptop. */}
-          <h1 title={title} className="deft-page-title -mb-1 line-clamp-2 min-w-0 pb-1 pr-0.5 [overflow-wrap:anywhere] xl:col-start-2 xl:row-start-1" style={{ color: 'var(--on-surface)' }}>{title}</h1>
+          <h1 ref={headingRef} tabIndex={-1} title={title} className="deft-page-title -mb-1 line-clamp-2 min-w-0 pb-1 pr-0.5 [overflow-wrap:anywhere] xl:col-start-2 xl:row-start-1" style={{ color: 'var(--on-surface)' }}>{title}</h1>
           {(accessLine || (role && !adminPath)) && (
             <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 xl:col-span-1 xl:col-start-2 xl:row-start-2 xl:mt-1">
               {accessLine && <span data-access-line="" className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{accessLine}</span>}
@@ -405,10 +418,17 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
           {canEdit && (
             <div className="col-span-2 flex min-w-0 flex-wrap items-start gap-1 max-xl:[&>div]:contents max-xl:[&>div>div]:contents max-xl:[&>div>p]:basis-full max-md:[&_[aria-label='New_spreadsheet']>span]:hidden md:gap-2 xl:col-span-1 xl:col-start-3 xl:row-span-2 xl:row-start-1 xl:flex-nowrap">
               <button
+                ref={newFolderButtonRef}
                 type="button"
                 aria-label="New folder"
                 disabled={busy}
-                onClick={() => setFolderName(folderName === null ? '' : null)}
+                onClick={() => {
+                  if (folderName === null) {
+                    setFolderName('');
+                  } else {
+                    folderInputRef.current?.focus();
+                  }
+                }}
                 className="deft-btn deft-btn-secondary deft-control-md px-3"
               >
                 <FolderPlus size={14} strokeWidth={1.5} aria-hidden="true" /><span className="hidden md:inline">New folder</span>
@@ -444,8 +464,18 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
               <DriveUploadList items={uploads.items} onCancel={uploads.cancel} onDismiss={uploads.dismissFinished} />
               {filesUnchecked}
               {folderName !== null && (
-                <form onSubmit={newFolder} className="flex gap-2">
+                <form
+                  onSubmit={newFolder}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Escape' || isComposingKey(e)) return;
+                    e.preventDefault();
+                    setFolderName(null);
+                    newFolderButtonRef.current?.focus();
+                  }}
+                  className="flex gap-2"
+                >
                   <input
+                    ref={folderInputRef}
                     value={folderName}
                     onChange={(e) => setFolderName(e.target.value)}
                     placeholder="Folder name"
@@ -455,6 +485,17 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
                     className="deft-input flex-1"
                   />
                   <button type="submit" disabled={busy || !folderName.trim()} className="deft-btn deft-btn-secondary">Create</button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setFolderName(null);
+                      newFolderButtonRef.current?.focus();
+                    }}
+                    className="deft-btn deft-btn-ghost"
+                  >
+                    Cancel
+                  </button>
                 </form>
               )}
               {tree.error || (filesOn && driveFiles.error) ? (

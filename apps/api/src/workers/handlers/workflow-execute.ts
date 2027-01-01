@@ -25,7 +25,8 @@ import {
 } from '@deft/db/schema';
 import { clearAdditionalAssigneeForPrimary } from '../../lib/task-additional-assignees.js';
 import { workflowRuleSettings } from '@deft/db/task-rules';
-import { eq, and, or, sql } from 'drizzle-orm';
+import { eq, and, or, ne, isNotNull, notInArray, notExists, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import { emitOrgTaskEvent, emitToUser } from '../../socket.js';
@@ -34,6 +35,7 @@ import { pauseForSaver, queueWebSend, stillManagesRules, WEB_SEND_STEP } from '.
 import type { TaskRuleEvent } from '../../lib/task-rules.js';
 import { guestTaskScopeSql, unrestrictedTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
 import { fullWorkspaceViewSql } from '../../lib/people-visibility-sql.js';
+import { isMissingHeldAccountError, runWithHeldAccounts } from '../../lib/task-held.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../../lib/task-assignment-revision.js';
 
 interface WorkflowExecuteJobData {
@@ -163,14 +165,61 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
   // The web address is a step of its own, kept with the rule's settings.
   actions = actions.filter((action) => (action.kind as string) !== WEB_SEND_STEP);
 
+  const stepUserIds = actions.flatMap((action) => (
+    (action.kind === 'assign_to' || action.kind === 'notify') && typeof action.user_id === 'string'
+      ? [action.user_id]
+      : []
+  ));
+  const unblockAssigneeIds = actions.some((action) => action.kind === 'unblock_dependents')
+    ? (await db.select({ assignee_id: tasks.assignee_id }).from(taskRelationships)
+      .innerJoin(tasks, eq(tasks.id, taskRelationships.target_task_id))
+      .where(and(
+        eq(taskRelationships.source_task_id, task.id),
+        eq(taskRelationships.type, 'blocks' as any),
+        eq(tasks.org_id, rule.org_id),
+        writableTaskCondition(),
+      ))).map((row) => row.assignee_id)
+    : [];
+  const heldAccountIds = [actor_user_id, ...stepUserIds, ...unblockAssigneeIds];
+
   const results: Array<{ kind: string; ok: boolean; error?: string; code?: string }> = [];
   const notices: Array<{ id: string; org_id: string; user_id: string }> = [];
   /** What the steps changed on the task, for the open screens. */
   const changed: string[] = [];
 
-  const ran = await db.transaction(async (run) => {
-    if (!(await claimRun(run, job))) return false;
-    for (const action of actions) {
+  const ran = await runWithHeldAccounts(
+    (fn) => db.transaction(fn),
+    heldAccountIds,
+    async (run, held, needAccounts) => {
+      results.length = 0;
+      notices.length = 0;
+      changed.length = 0;
+      if (!(await isActiveMember(rule.org_id, actor_user_id, run))) {
+        console.warn(`[workflow-execute] actor for rule ${logId(rule.id)} is not an active member; not run`);
+        return false;
+      }
+      const target = and(eq(tasks.id, task.id), eq(tasks.org_id, rule.org_id));
+      const [locked] = await run.select({ id: tasks.id }).from(tasks).where(target).for('no key update');
+      if (!locked) return false;
+      // A statement that waited on the task still sees the project from before the wait.
+      const [currentTask] = await run.select().from(tasks).where(and(target, writableTaskCondition())).limit(1);
+      if (!currentTask) return false;
+      const [liveRule] = await run.select({ id: workflowRules.id }).from(workflowRules)
+        .where(and(eq(workflowRules.id, rule.id), eq(workflowRules.org_id, rule.org_id), eq(workflowRules.is_active, true)))
+        .limit(1);
+      if (!liveRule) return false;
+      const [liveAnswerable] = await run.select({ role: orgMembers.role }).from(orgMembers)
+        .where(and(eq(orgMembers.org_id, rule.org_id), eq(orgMembers.user_id, actsFor), eq(orgMembers.is_active, true)))
+        .limit(1);
+      if (liveAnswerable?.role === 'guest') {
+        const [guestSees] = await run.select({ id: tasks.id }).from(tasks)
+          .where(and(target, guestTaskScopeSql(actsFor))).limit(1);
+        if (!guestSees) {
+          console.warn(`[workflow-execute] rule ${logId(rule.id)} acts for a guest who may not see the task; not run`);
+          return false;
+        }
+      }
+      for (const action of actions) {
       const before = { results: results.length, notices: notices.length, changed: changed.length };
       try {
         await run.transaction(async (tx) => {
@@ -256,7 +305,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 user_id: action.user_id,
                 type: 'system',
                 title,
-                body: task.title,
+                body: currentTask.title,
                 link: await taskLink(rule.org_id, task.id, tx),
                 metadata: { workflow_id, task_id: task.id },
               }, { channel: 'tasks' }, tx);
@@ -267,33 +316,64 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
             case 'unblock_dependents': {
               // Block 2.5 — find every task that THIS task was blocking
               // (source_task_id = this task, type = 'blocks') and DM that
-              // task's assignee that their blocker is done. Skips tasks that
-              // have no assignee and tasks that are themselves done/cancelled.
-              const edges = await tx
-                .select({
-                  dependent_id: taskRelationships.target_task_id,
-                })
-                .from(taskRelationships)
-                .where(and(
-                  eq(taskRelationships.source_task_id, task.id),
-                  eq(taskRelationships.type, 'blocks' as any),
-                ));
-              if (edges.length === 0) {
-                results.push({ kind: 'unblock_dependents', ok: true });
+              // task's assignee that their blocker is done. Skips when the
+              // live locked source row is no longer done, skips tasks that
+              // have no assignee or are themselves done/cancelled, and
+              // suppresses dependents that still have another live unfinished
+              // blocker in the same org (even if invisible to the recipient).
+              if (currentTask.status !== 'done') {
+                results.push({ kind: 'unblock_dependents', ok: true, count: 0 } as any);
                 break;
               }
-              let notified = 0;
-              for (const edge of edges) {
-                const [dep] = await tx
-                  .select({
-                    id: tasks.id, title: tasks.title, status: tasks.status,
-                    assignee_id: tasks.assignee_id,
-                  })
-                  .from(tasks)
-                  .where(and(eq(tasks.id, edge.dependent_id), eq(tasks.org_id, rule.org_id), writableTaskCondition()))
-                  .limit(1);
-                if (!dep || !dep.assignee_id) continue;
-                if (dep.status === 'done' || dep.status === 'cancelled') continue;
+              const otherRel = alias(taskRelationships, 'other_rel');
+              const otherBlocker = alias(tasks, 'other_blocker');
+              const otherProject = alias(projects, 'other_project');
+              const dependents = await tx
+                .selectDistinct({
+                  id: tasks.id,
+                  title: tasks.title,
+                  assignee_id: tasks.assignee_id,
+                })
+                .from(taskRelationships)
+                .innerJoin(tasks, eq(tasks.id, taskRelationships.target_task_id))
+                .where(and(
+                  eq(taskRelationships.source_task_id, currentTask.id),
+                  eq(taskRelationships.type, 'blocks' as any),
+                  eq(tasks.org_id, rule.org_id),
+                  writableTaskCondition(),
+                  isNotNull(tasks.assignee_id),
+                  notInArray(tasks.status, ['done', 'cancelled']),
+                  notExists(
+                    tx.select({ one: sql`1` })
+                      .from(otherRel)
+                      .innerJoin(otherBlocker, eq(otherBlocker.id, otherRel.source_task_id))
+                      .innerJoin(otherProject, and(
+                        eq(otherProject.id, otherBlocker.project_id),
+                        eq(otherProject.org_id, otherBlocker.org_id),
+                      ))
+                      .where(and(
+                        eq(otherRel.target_task_id, tasks.id),
+                        eq(otherRel.type, 'blocks' as any),
+                        ne(otherRel.source_task_id, currentTask.id),
+                        eq(otherBlocker.org_id, rule.org_id),
+                        eq(otherBlocker.is_deleted, false),
+                        eq(otherProject.is_deleted, false),
+                        notInArray(otherBlocker.status, ['done', 'cancelled']),
+                      )),
+                  ),
+                ));
+              if (dependents.length === 0) {
+                results.push({ kind: 'unblock_dependents', ok: true, count: 0 } as any);
+                break;
+              }
+              const eligible: Array<{ id: string; title: string; assignee_id: string; unblockerVisible: boolean }> = [];
+              const missingRecipients: string[] = [];
+              for (const dep of dependents) {
+                if (!dep.assignee_id) continue;
+                if (!held.has(dep.assignee_id)) {
+                  missingRecipients.push(dep.assignee_id);
+                  continue;
+                }
                 if (!(await isActiveMember(rule.org_id, dep.assignee_id, tx))) continue;
                 // The assignee may not see the finished task (restricted, or for a
                 // guest outside their projects: task-visibility.ts): then the note
@@ -301,22 +381,27 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 const [seen] = await tx.select({
                   unblocker: visibleTaskSql(dep.assignee_id).mapWith(Boolean),
                   member: fullWorkspaceViewSql(dep.assignee_id, tasks.org_id).mapWith(Boolean),
-                }).from(tasks).where(eq(tasks.id, task.id)).limit(1);
+                }).from(tasks).where(eq(tasks.id, currentTask.id)).limit(1);
                 const unblockerVisible = seen?.unblocker ?? false;
                 if (!unblockerVisible && !seen?.member) continue;
+                eligible.push({ id: dep.id, title: dep.title, assignee_id: dep.assignee_id, unblockerVisible });
+              }
+              if (missingRecipients.length > 0) needAccounts(missingRecipients);
+              let notified = 0;
+              for (const dep of eligible) {
                 const notif = await createNotificationIfAllowed({
                   org_id: rule.org_id,
                   user_id: dep.assignee_id,
                   type: 'system',
                   title: `Unblocked: ${dep.title}`,
-                  body: unblockerVisible
-                    ? `"${task.title}" is done — you can start on this now.`
+                  body: dep.unblockerVisible
+                    ? `"${currentTask.title}" is done — you can start on this now.`
                     : 'A task blocking this one is done — you can start on this now.',
                   link: await taskLink(rule.org_id, dep.id, tx),
                   metadata: {
                     workflow_id,
                     task_id: dep.id,
-                    ...(unblockerVisible ? { unblocker_task_id: task.id } : {}),
+                    ...(dep.unblockerVisible ? { unblocker_task_id: task.id } : {}),
                     subtype: 'unblocked',
                   },
                 }, { channel: 'tasks' }, tx);
@@ -333,6 +418,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
           }
         });
       } catch (err) {
+        if (isMissingHeldAccountError(err)) throw err;
         // What this step had done is undone with it.
         results.length = before.results;
         notices.length = before.notices;
@@ -342,7 +428,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
       }
     }
 
-    const sending = await queueMessage(run, rule, settings, task, event);
+    const sending = await queueMessage(run, rule, settings, currentTask, event);
     if (sending) results.push(sending);
 
     await run.insert(workflowRuns).values({
@@ -359,7 +445,9 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
       }, { maxAttempts: 5, executor: run });
     }
     return true;
-  });
+    },
+    { beforeHold: (run) => claimRun(run, job), abortedResult: false },
+  );
   if (!ran) return;
   if (changed.length > 0) {
     emitOrgTaskEvent(rule.org_id, 'task:updated', { id: task.id, project_id: task.project_id, changed_fields: [...new Set(changed)] });

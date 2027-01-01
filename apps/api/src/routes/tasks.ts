@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
-import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
+import { avatarColumn, avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { nativeCreate, nativeCreateKey, nativeCreateRequestHash, NativeCreateError } from '../lib/native-create.js';
 import { canActorInvokeEmployee } from '../lib/agent-access-policy.js';
@@ -55,7 +55,7 @@ import {
   withTaskAssignmentRevision,
   withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
-import { holdAccount, tasksStillOpen } from '../lib/task-held.js';
+import { holdAccount, runWithHeldAccounts, tasksStillOpen } from '../lib/task-held.js';
 import { inDeletedProject, PROJECT_DELETED, ProjectDeletedError, taskLinkRefusal } from '../lib/deleted-project.js';
 import { localFileStore } from '../lib/file-store.js';
 import { removeTaskAttachment, taskAttachmentRemovalCheck } from '../lib/task-attachments.js';
@@ -78,7 +78,7 @@ import { bulkUpdateTasks, BulkTaskUpdateError, orderedBulkTaskUpdateSchema } fro
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { changeOrderSchema, orderedThings, taskChangeOrder, withoutThings } from '../lib/task-change-order.js';
 import { alreadyHeldFields, expectedFitsChange, expectedTaskValuesSchema, heldThings, unexpectedTaskValues } from '../lib/task-expected.js';
-import { restrictionForCopy, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../lib/task-recurrence-service.js';
+import { isRecurrenceTerminalStatus, restrictionForCopy, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../lib/task-recurrence-service.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { enqueueTaskStatusEffects, releaseTaskStatusEffects, writeTaskStatusLines } from '../lib/task-status-effects.js';
 import { newTaskChanges, releaseTaskRules, startTaskRules, type TaskRuleChange } from '../lib/task-rules.js';
@@ -680,7 +680,38 @@ type TaskTableCursorRow = {
   updated_at: Date | string;
   group_cursor_value: string | number | null;
   name_cursor_values: Array<string | null> | null;
+  estimation_cursor_value?: string | null;
+  timestamp_cursor_values?: Array<string | null> | null;
 };
+
+const TIMESTAMP_CURSOR_FIELDS = new Set(['start_date', 'due_date', 'updated_at']);
+
+function isTimestampCursorKey(key: TableOrderKey): boolean {
+  return !key.group && TIMESTAMP_CURSOR_FIELDS.has(key.field);
+}
+
+/** The sort keys that are PostgreSQL timestamps. PostgreSQL formats all 6 microsecond digits: JS Date truncates to ms. */
+function timestampKeys(keys: TableOrderKey[]): TableOrderKey[] {
+  return keys.filter(isTimestampCursorKey);
+}
+
+function isValidTimestampCursor(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.\d{6}$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return false;
+  if (year === 0) return false;
+  // Date.UTC would interpret years 1 through 99 as 1901 through 1999.
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
+  return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day;
+}
 
 /** The sort keys that are names in lower case. PostgreSQL gives their cursor values: JavaScript lowers some letters differently. */
 function nameKeys(keys: TableOrderKey[]): TableOrderKey[] {
@@ -694,22 +725,26 @@ function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey, keys: Ta
     case 'number': return task.number;
     case 'status': return task.status;
     case 'priority': return ({ p0: 0, p1: 1, p2: 2, p3: 3 } as const)[task.priority];
-    case 'start_date': return task.start_date ? new Date(task.start_date).toISOString() : null;
-    case 'due_date': return task.due_date ? new Date(task.due_date).toISOString() : null;
-    case 'estimation': return task.estimation == null ? null : String(task.estimation);
-    case 'updated_at': return new Date(task.updated_at).toISOString();
+    case 'start_date': case 'due_date': case 'updated_at':
+      return task.timestamp_cursor_values?.[timestampKeys(keys).indexOf(key)] ?? null;
+    case 'estimation': return task.estimation_cursor_value ?? null;
     case 'title': case 'assignee': case 'labels': case 'project':
       return task.name_cursor_values?.[nameKeys(keys).indexOf(key)] ?? null;
   }
+}
+
+function cursorParam(value: string | number, key: TableOrderKey): SQL {
+  return isTimestampCursorKey(key) ? sql`${value}::timestamp` : sql`${value}`;
 }
 
 function cursorAfter(expression: SQL, value: string | number | null, key: TableOrderKey): SQL {
   if (value === null) {
     return key.nulls === 'first' ? sql`${expression} is not null` : sql`false`;
   }
+  const param = cursorParam(value, key);
   const comparison = key.direction === 'desc'
-    ? sql`${expression} < ${value}`
-    : sql`${expression} > ${value}`;
+    ? sql`${expression} < ${param}`
+    : sql`${expression} > ${param}`;
   return key.nulls === 'last'
     ? sql`(${comparison} or ${expression} is null)`
     : comparison;
@@ -717,11 +752,14 @@ function cursorAfter(expression: SQL, value: string | number | null, key: TableO
 
 function tableCursorCondition(keys: TableOrderKey[], values: Array<string | number | null>, days: TableDays): SQL | null {
   if (values.length !== keys.length) return null;
+  for (let i = 0; i < keys.length; i += 1) {
+    if (isTimestampCursorKey(keys[i]!) && values[i] !== null && !isValidTimestampCursor(values[i])) return null;
+  }
   const branches = keys.map((key, index) => {
     const prior = keys.slice(0, index).map((priorKey, priorIndex) => {
       const expression = tableOrderExpression(priorKey, days);
-      const value = values[priorIndex];
-      return value === null ? sql`${expression} is null` : sql`${expression} = ${value}`;
+      const value = values[priorIndex] ?? null;
+      return value === null ? sql`${expression} is null` : sql`${expression} = ${cursorParam(value, priorKey)}`;
     });
     return and(...prior, cursorAfter(tableOrderExpression(key, days), values[index]!, key))!;
   });
@@ -760,6 +798,8 @@ taskRoutes.get('/table', async (c) => {
     const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), query.mine && query.personId === null ? topLevelTaskForSql(user.id, user.org_id) : isNull(tasks.parent_task_id)];
     const keys = tableOrderKeys(query);
     const names = nameKeys(keys);
+    const timestamps = timestampKeys(keys);
+    const sizeKey = keys.find((key) => key.field === 'estimation');
     const cursorSignature = JSON.stringify({
       projectId: query.projectId,
       mine: query.mine,
@@ -775,8 +815,10 @@ taskRoutes.get('/table', async (c) => {
       // Due-date groups and filters depend on the viewer's day, so a cursor
       // from another timezone (or from before midnight) is not reused.
       days: query.group?.field === 'due_date' || query.due ? days : null,
-      // Estimation cursors carry stored text; invalidate only older estimation cursors.
-      ...(keys.some((key) => key.field === 'estimation') ? { estimationText: true } : {}),
+      // Estimation cursors carry size-ranked keys; invalidate only older estimation cursors.
+      ...(sizeKey ? { estimationOrder: 'size_v1' } : {}),
+      // Timestamp cursors carry all 6 PostgreSQL microsecond digits; invalidate only older timestamp cursors.
+      ...(timestamps.length ? { timestampCursorPrecision: 'us' } : {}),
     });
     const cursorValues = decodedCursor?.values ?? null;
     if (decodedCursor && decodedCursor.signature !== cursorSignature) {
@@ -825,6 +867,16 @@ taskRoutes.get('/table', async (c) => {
       group_cursor_value: query.group
         ? sql<string | number | null>`${tableOrderExpression({ ...query.group, group: true }, days)}`
         : sql<string | number | null>`null`,
+      // Select the exact ORDER BY expression so PostgreSQL can reuse it for the cursor.
+      ...(sizeKey ? { estimation_cursor_value: sql<string | null>`${tableOrderExpression(sizeKey, days)}` } : {}),
+      ...(timestamps.length
+        ? {
+            timestamp_cursor_values: sql<Array<string | null>>`array[${sql.join(
+              timestamps.map((key) => sql`to_char(${tableOrderExpression(key, days)}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`),
+              sql`, `,
+            )}]::text[]`,
+          }
+        : {}),
       name_cursor_values: names.length
         ? sql<Array<string | null>>`array[${sql.join(names.map((key) => tableOrderExpression(key, days)), sql`, `)}]::text[]`
         : sql<null>`null`,
@@ -889,7 +941,13 @@ taskRoutes.get('/table', async (c) => {
       subtask_done_count: subtaskMap.get(task.id)?.done ?? 0,
     }));
     const last = enriched.at(-1);
-    const data = await withoutHiddenParents(enriched.map(({ group_cursor_value: _group, name_cursor_values: _names, ...task }) => task), user.org_id, user.id);
+    const data = await withoutHiddenParents(enriched.map(({
+      group_cursor_value: _group,
+      name_cursor_values: _names,
+      estimation_cursor_value: _size,
+      timestamp_cursor_values: _timestamps,
+      ...task
+    }) => task), user.org_id, user.id);
     return c.json({
       data,
       total: countRow?.total ?? 0,
@@ -1474,7 +1532,7 @@ taskRoutes.get('/:id', async (c) => {
       const people = await db.select({
         id: users.id,
         name: users.name,
-        avatar_url: users.avatar_url,
+        avatar_url: avatarColumn(c),
         kind: users.kind,
       })
         .from(users)
@@ -1491,7 +1549,7 @@ taskRoutes.get('/:id', async (c) => {
     /** The tasks and the message around it. */
     const readAround = async (task: TaskRow) => {
       // Fetch subtasks
-      const subtasks = await db.select({
+      const subtaskRows = await db.select({
         id: tasks.id,
         number: tasks.number,
         title: tasks.title,
@@ -1501,7 +1559,7 @@ taskRoutes.get('/:id', async (c) => {
         sort_order: tasks.sort_order,
         parent_task_id: tasks.parent_task_id,
         assignee_name: users.name,
-        assignee_avatar: users.avatar_url,
+        assignee_avatar: avatarInRows(c),
         assignee_kind: users.kind,
       })
         .from(tasks)
@@ -1509,6 +1567,7 @@ taskRoutes.get('/:id', async (c) => {
         .where(and(eq(tasks.parent_task_id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id)))
         .orderBy(asc(tasks.sort_order));
 
+      const subtasks = await withAvatars(c, subtaskRows, 'assignee_id', 'assignee_avatar');
       const additionalMap = await additionalAssigneesByTask(
         [task.id, ...subtasks.map((subtask) => subtask.id)],
         { orgId: user.org_id, userId: user.id, context: c, includeTemplateTaskId: task.is_template ? task.id : null },
@@ -1524,7 +1583,7 @@ taskRoutes.get('/:id', async (c) => {
           space_name: spaces.name,
           user_id: messages.user_id,
           author_name: users.name,
-          author_avatar: users.avatar_url,
+          author_avatar: avatarColumn(c),
           author_kind: users.kind,
           created_at: messages.created_at,
         })
@@ -1934,7 +1993,7 @@ taskRoutes.get('/:id/activity', async (c) => {
       new_value: toldTaskActivityValueSql(taskActivity.new_value, {}, viewer),
       created_at: taskActivity.created_at,
       user_name: users.name,
-      user_avatar: users.avatar_url,
+      user_avatar: avatarInRows(c),
       user_kind: users.kind,
       acting_agent_employee_id: actingAgent(taskActivity.acting_agent_employee_id),
       agent_employee_name: actingAgent(agentEmployees.name),
@@ -1945,10 +2004,10 @@ taskRoutes.get('/:id/activity', async (c) => {
         eq(taskActivity.acting_agent_employee_id, agentEmployees.id),
         eq(taskActivity.org_id, agentEmployees.org_id),
       ))
-      .where(and(eq(taskActivity.task_id, taskId), toldTaskActivitySql([fullWorkspaceViewSql(user.id, sql`${user.org_id}`)])))
+      .where(and(eq(taskActivity.org_id, user.org_id), eq(taskActivity.task_id, taskId), toldTaskActivitySql([fullWorkspaceViewSql(user.id, sql`${user.org_id}`)])))
       .orderBy(desc(taskActivity.created_at));
 
-    return c.json(result);
+    return c.json(await withAvatars(c, result, 'user_id', 'user_avatar'));
   } catch (err) {
     console.error('Failed to fetch task activity:');
     return c.json({ error: 'Failed to fetch activity', code: 'INTERNAL_ERROR' }, 500);
@@ -2723,39 +2782,50 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // publication stops at its content check, so only the save after a pause
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
-    updatedTask = await db.transaction(async (tx) => {
-      await holdAccountsForTaskParent(tx, user.id, typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null);
-      if (parentRequested) {
-        await lockTaskParentHierarchy(tx, user.org_id);
-      }
-      const column: typeof existingTask.status = updateData.status ?? existingTask.status;
-      const placed = afterTaskId === undefined || requestedParentId !== null ? undefined : await lockTaskPlaceAfter(tx, {
-        orgId: user.org_id, projectId: existingTask.project_id, taskId, status: column, afterId: afterTaskId, userId: user.id,
-      });
-      // Read again with the task held, so that it is not deleted or closed to this person before anything is written.
-      const stillTheirs = async () => {
-        const open = (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId);
-        projectDeleted = open?.project_deleted === true;
-        return Boolean(open) && !projectDeleted;
-      };
-      // The column is not the one the person saw.
-      if (placed === null) {
-        taskDeleted = !await stillTheirs();
-        return null;
-      }
-      const lockIds = requestedParentId && requestedParentId !== taskId ? [taskId, requestedParentId] : [taskId];
-      const lockQuery = tx.select()
-        .from(tasks)
-        .where(and(inArray(tasks.id, lockIds), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)));
-      // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-      const lockedRows = lockIds.length > 1
-        ? await lockQuery.orderBy(tasks.id).for('no key update')
-        : await lockQuery.for('no key update');
-      const lockedTask = lockedRows.find((row) => row.id === taskId);
-      if (!lockedTask || lockedTask.is_deleted || !await stillTheirs()) {
-        taskDeleted = true;
-        return null;
-      }
+    const effectiveRecurrence = updateData.recurrence !== undefined ? updateData.recurrence : existingTask.recurrence;
+    const recurrenceAssigneeId = statusRequestedChange && isRecurrenceTerminalStatus(updateData.status) && effectiveRecurrence
+      ? existingTask.assignee_id
+      : null;
+    updatedTask = await runWithHeldAccounts(
+      (fn) => db.transaction(fn),
+      [user.id, typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null, recurrenceAssigneeId],
+      async (tx, held, needAccounts) => {
+        if (parentRequested) {
+          await lockTaskParentHierarchy(tx, user.org_id);
+        }
+        const column: typeof existingTask.status = updateData.status ?? existingTask.status;
+        const placed = afterTaskId === undefined || requestedParentId !== null ? undefined : await lockTaskPlaceAfter(tx, {
+          orgId: user.org_id, projectId: existingTask.project_id, taskId, status: column, afterId: afterTaskId, userId: user.id,
+        });
+        // Read again with the task held, so that it is not deleted or closed to this person before anything is written.
+        const stillTheirs = async () => {
+          const open = (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId);
+          projectDeleted = open?.project_deleted === true;
+          return Boolean(open) && !projectDeleted;
+        };
+        // The column is not the one the person saw.
+        if (placed === null) {
+          taskDeleted = !await stillTheirs();
+          return null;
+        }
+        const lockIds = requestedParentId && requestedParentId !== taskId ? [taskId, requestedParentId] : [taskId];
+        const lockQuery = tx.select()
+          .from(tasks)
+          .where(and(inArray(tasks.id, lockIds), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)));
+        // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+        const lockedRows = lockIds.length > 1
+          ? await lockQuery.orderBy(tasks.id).for('no key update')
+          : await lockQuery.for('no key update');
+        const lockedTask = lockedRows.find((row) => row.id === taskId);
+        if (!lockedTask || lockedTask.is_deleted || !await stillTheirs()) {
+          taskDeleted = true;
+          return null;
+        }
+        const lockedRecurrence = updateData.recurrence !== undefined ? updateData.recurrence : lockedTask.recurrence;
+        if (statusRequestedChange && isRecurrenceTerminalStatus(updateData.status) && lockedRecurrence
+          && !assigneeRequestedChange && lockedTask.assignee_id && !held.has(lockedTask.assignee_id)) {
+          needAccounts([lockedTask.assignee_id]);
+        }
       if (order) {
         endTurn = await taskChangeOrder.turn([taskId]);
         overtaken = taskChangeOrder.later(who, order, taskId, orderedThings(parsed.data)).size > 0;
@@ -2916,7 +2986,8 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
       const ruleJobIds = await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, hold, changes: ruleChanges });
       if (hold) heldRuleJobIds = ruleJobIds;
       return updated;
-    }).then((changed) => {
+      },
+    ).then((changed) => {
       // Nothing is noted of a change that was refused.
       if (order && changed) taskChangeOrder.note(who, order, taskId, orderedThings(parsed.data));
       return changed;
@@ -3157,6 +3228,7 @@ taskRoutes.post('/:id/duplicate', async (c) => {
         description: original.description,
         status: 'backlog',
         priority: original.priority,
+        estimation: original.estimation,
         assignee_id: original.assignee_id ? sql`case when ${personalWorkAllowedSql({
           kind: 'seat', orgId: user.org_id, actor: user.id, userId: original.assignee_id,
         })} then ${original.assignee_id}::text else null end` : null,

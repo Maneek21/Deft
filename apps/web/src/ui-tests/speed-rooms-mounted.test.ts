@@ -431,7 +431,7 @@ test('my message shows at once, quietly, with nothing to do on it, and becomes t
   assert.match(await sending(page).innerText(), /Sending/);
   assert.equal(await page.getByRole('status').filter({ hasText: 'Sending' }).count(), 1);
   assert.equal(await sending(page).getByRole('button', { name: /actions/i }).count(), 0);
-  assert.equal(await sending(page).getByTitle('React').count(), 0);
+  assert.equal(await sending(page).getByTitle('React', { exact: true }).count(), 0);
   await sending(page).evaluate((el: any) => { el.__same = true; });
   await accept(page, 0, 'm10');
   await row(page, 'm10').waitFor();
@@ -442,7 +442,7 @@ test('my message shows at once, quietly, with nothing to do on it, and becomes t
   await page.waitForTimeout(100);
   assert.deepEqual(await lists(page), ['Text a1|Text a2', 'Text a1|Text a2|On my way'], 'one copy, one place, all along');
   await row(page, 'm10').hover();
-  await row(page, 'm10').getByTitle('React').waitFor();
+  await row(page, 'm10').getByTitle('React', { exact: true }).waitFor();
 });
 
 test('the live event before the answer, with another message after it: no second copy and no jump', async (t) => {

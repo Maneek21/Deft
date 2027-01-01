@@ -18,6 +18,8 @@ import {
   _setWikiCreateAccessCheckedHookForTest,
   WIKI_CREATE_TARGET_UNAVAILABLE_ERROR,
   wikiCreate,
+  wikiCreateProposalTarget,
+  wikiUpdate,
 } from '../src/lib/mcp-tools/wiki-create.js';
 import { workIntentRoutes } from '../src/routes/work-intents.js';
 import { durabilityDatabaseUrl, setupDurabilityFixture, type DurabilityFixture } from './fixtures/agent-action-durability-fixture.js';
@@ -326,4 +328,132 @@ test('a create retry into a space the employee can no longer reach is refused', 
   } finally {
     await join(defty.userId);
   }
+});
+
+test('reserved titles propose and create at guarded slugs without shadowing static routes', { skip: !canRun }, async () => {
+  const cases = [
+    ['Graph', 'graph-page', 'graph'],
+    ['log', 'log-page', 'log'],
+    ['  STATS! ', 'stats-page', 'stats'],
+    ['Contradictions', 'contradictions-page', 'contradictions'],
+    ['Export', 'export-page', 'export'],
+    ['---Doctor---', 'doctor-page', 'doctor'],
+  ] as const;
+  for (const [title, expectedSlug, reservedSlug] of cases) {
+    const actionId = await CREATORS.mcp!.propose({ title, content: `Reserved body for ${title}`, space_id: f.spaceId });
+    const slug = await frozenSlug(actionId);
+    assert.equal(slug, expectedSlug);
+    const answer = await approve(actionId);
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    assert.notEqual(answer.body.status, 'failed', JSON.stringify(answer.body));
+    const pages = await pagesAt(expectedSlug);
+    assert.equal(pages.length, 1);
+    assert.equal(pages[0].title, title.trim());
+    assert.equal((await pagesAt(reservedSlug)).length, 0);
+  }
+});
+
+test('simultaneous proposals need distinct fallback addresses when the base is taken', { skip: !canRun }, async (t) => {
+  const title = uniqueTitle('Booked');
+  const base = title.toLowerCase().replace(/\s+/g, '-');
+  await takeSlug(base);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const name of [title, kanjiTitle()]) {
+    const propose = () => wikiCreateProposalTarget({ title: name, space_id: f.spaceId }, f.orgId, ctx.employee_id);
+    const [a, b] = await Promise.all([propose(), propose()]);
+    assert.ok(a && b);
+    assert.notEqual(a.values.before_state.wiki_proposal_target.slug, b.values.before_state.wiki_proposal_target.slug);
+  }
+});
+
+test('a reserved create proposal whose guarded slug is taken after proposal is refused without substitution', { skip: !canRun }, async () => {
+  const title = 'Graph!';
+  const actionId = await CREATORS.request_human_approval!.propose({ title, content: 'Occupied reserved body', space_id: f.spaceId });
+  const slug = await frozenSlug(actionId);
+  assert.match(slug, /^graph-page(?:-[0-9a-z]+)?$/);
+  const other = await takeSlug(slug);
+  await assertRefused(actionId, NOT_CREATED, title);
+  assert.deepEqual((await pagesAt(slug)).map((page) => page.id), [other]);
+  assert.equal((await pagesAt('graph')).length, 0);
+});
+
+test('previously frozen reserved or blank create targets are refused as unverifiable without substituting another slug', { skip: !canRun }, async () => {
+  for (const [label, badSlug] of [['reserved', 'graph'], ['uppercase reserved', 'DOCTOR'], ['blank', ''], ['whitespace', '   ']] as const) {
+    const title = uniqueTitle(`Legacy ${label}`);
+    const legacy = randomUUID();
+    await f.client.query(
+      `INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, before_state, approval_tier, approval_status)
+       VALUES ($1, $2, $3, $4, 'mcp', 'wiki_create', $5::jsonb, $6::jsonb, 'quick', 'pending')`,
+      [
+        legacy,
+        f.orgId,
+        shadowId,
+        ctx.employee_id,
+        JSON.stringify({ caller_employee_slug: ctx.employee_slug, title, content: 'Legacy reserved content', space_id: f.spaceId }),
+        JSON.stringify({ wiki_proposal_target: { v: 1, mode: 'create', slug: badSlug } }),
+      ],
+    );
+    await assertRefused(legacy, UNVERIFIABLE, title);
+    assert.equal((await pagesAt(badSlug)).length, 0);
+  }
+});
+
+test('direct unfrozen creates guard reserved and non-Latin titles, preserve ordinary normalization, and retry targeted slug conflicts', { skip: !canRun }, async () => {
+  const autoCtx: ToolContext = { ...ctx, trust_level: 'autonomous' };
+
+  const ordinary = await wikiCreate(
+    { caller_employee_slug: autoCtx.employee_slug, title: 'Alpha v1.2 Guide', content: 'Ordinary body', space_id: f.spaceId },
+    autoCtx,
+  );
+  assert.equal(ordinary.isError, false, textOf(ordinary));
+  assert.equal(JSON.parse(textOf(ordinary)).slug, 'alpha-v12-guide');
+
+  const reserved = await wikiCreate(
+    { caller_employee_slug: autoCtx.employee_slug, title: 'Export', content: 'Direct reserved body', space_id: f.spaceId },
+    autoCtx,
+  );
+  assert.equal(reserved.isError, false, textOf(reserved));
+  assert.match(JSON.parse(textOf(reserved)).slug, /^export-page(?:-[0-9a-f]{12})?$/);
+  assert.equal((await pagesAt('export')).length, 0);
+
+  const nonLatin = await wikiCreate(
+    { caller_employee_slug: autoCtx.employee_slug, title: kanjiTitle(), content: 'Non-Latin direct body', space_id: f.spaceId },
+    autoCtx,
+  );
+  assert.equal(nonLatin.isError, false, textOf(nonLatin));
+  assert.match(JSON.parse(textOf(nonLatin)).slug, /^knowledge-[0-9a-z]+(?:-[0-9a-f]{12})?$/);
+
+  const racedTitle = uniqueTitle('Direct collision');
+  const racedBase = racedTitle.toLowerCase().replace(/\s+/g, '-');
+  const [first, second] = await Promise.all([
+    wikiCreate({ caller_employee_slug: autoCtx.employee_slug, title: racedTitle, content: 'First body', space_id: f.spaceId }, autoCtx),
+    wikiCreate({ caller_employee_slug: autoCtx.employee_slug, title: racedTitle, content: 'Second body', space_id: f.spaceId }, autoCtx),
+  ]);
+  assert.equal(first.isError, false, textOf(first));
+  assert.equal(second.isError, false, textOf(second));
+  const slugs = [JSON.parse(textOf(first)).slug as string, JSON.parse(textOf(second)).slug as string].sort();
+  assert.notEqual(slugs[0], slugs[1]);
+  assert.equal(slugs[0], racedBase);
+  assert.match(slugs[1]!, new RegExp(`^${racedBase}-[0-9a-f]{12}$`));
+});
+
+test('an existing page with a reserved slug still updates by exact slug', { skip: !canRun }, async () => {
+  const legacyPageId = await takeSlug('graph');
+  const proposed = await wikiUpdate(
+    { caller_employee_slug: ctx.employee_slug, slug: 'graph', patch: { content: 'Updated legacy graph content' } },
+    ctx,
+  );
+  assert.equal(proposed.isError, false, textOf(proposed));
+  const actionId = JSON.parse(textOf(proposed)).approval_id as string;
+  const [row] = (await f.client.query("SELECT before_state->'wiki_proposal_target' AS target FROM agent_actions WHERE org_id = $1 AND id = $2", [f.orgId, actionId])).rows;
+  assert.equal(row.target.mode, 'update');
+  assert.equal(row.target.slug, 'graph');
+  assert.equal(row.target.page_id, legacyPageId);
+  const answer = await approve(actionId);
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  const pages = await pagesAt('graph');
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].id, legacyPageId);
+  assert.equal(pages[0].content, 'Updated legacy graph content');
 });

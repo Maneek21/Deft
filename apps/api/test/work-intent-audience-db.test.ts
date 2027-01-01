@@ -311,3 +311,60 @@ test('work intent and observation reads stay within the current org', async (t) 
   assert.equal(observations.status, 200);
   assert.deepEqual(((await observations.json()) as { observations: unknown[] }).observations, []);
 });
+
+test('observation status filter validates against the schema enum while preserving visibility', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const capturedMessageId = randomUUID();
+  const queuedMessageId = randomUUID();
+  const capturedObsId = randomUUID();
+  const queuedObsId = randomUUID();
+  await client!.query(
+    "INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Captured source'),($5,$2,$3,$4,'Queued source')",
+    [capturedMessageId, orgId, spaceId, ids.source, queuedMessageId],
+  );
+  await client!.query(
+    `INSERT INTO message_observations(id,org_id,message_id,space_id,user_id,status,last_error)
+     VALUES($1,$2,$3,$4,$5,'captured','DIAG-CAPTURED'),
+           ($6,$2,$7,$4,$5,'queued','DIAG-QUEUED')`,
+    [capturedObsId, orgId, capturedMessageId, spaceId, ids.source, queuedObsId, queuedMessageId],
+  );
+
+  for (const query of ['?status=invalid', '?status=CAPTURED']) {
+    for (const viewer of [ids.source, ids.other]) {
+      const response = await request(viewer, `/observations${query}`);
+      assert.equal(response.status, 400, `${viewer} ${query}`);
+      const body = await response.json() as { error: string; code: string };
+      assert.equal(body.code, 'VALIDATION_ERROR');
+      assert.equal(typeof body.error, 'string');
+    }
+  }
+
+  for (const query of ['?status=captured', '?status=%20captured%20']) {
+    const memberRes = await request(ids.source, `/observations${query}`);
+    assert.equal(memberRes.status, 200, query);
+    const memberBody = await memberRes.json() as { observations: Array<{ id: string; status: string; last_error: string | null }> };
+    assert.deepEqual(memberBody.observations.map((row) => [row.id, row.status, row.last_error]), [[capturedObsId, 'captured', null]]);
+
+    const ownerRes = await request(ids.owner, `/observations${query}`);
+    assert.equal(ownerRes.status, 200, query);
+    const ownerBody = await ownerRes.json() as { observations: Array<{ id: string; status: string; last_error: string | null }> };
+    assert.deepEqual(ownerBody.observations.map((row) => [row.id, row.status, row.last_error]), [[capturedObsId, 'captured', 'DIAG-CAPTURED']]);
+
+    const outsiderRes = await request(ids.other, `/observations${query}`);
+    assert.equal(outsiderRes.status, 200, query);
+    assert.deepEqual(((await outsiderRes.json()) as { observations: unknown[] }).observations, []);
+  }
+
+  for (const query of ['', '?status=', '?status=%20%20']) {
+    const memberRes = await request(ids.source, `/observations${query}`);
+    assert.equal(memberRes.status, 200, query || 'omitted');
+    const memberBody = await memberRes.json() as { observations: Array<{ id: string }> };
+    const returnedIds = new Set(memberBody.observations.map((row) => row.id));
+    assert.equal(returnedIds.has(capturedObsId), true, `captured present for ${query || 'omitted'}`);
+    assert.equal(returnedIds.has(queuedObsId), true, `queued present for ${query || 'omitted'}`);
+
+    const outsiderRes = await request(ids.other, `/observations${query}`);
+    assert.equal(outsiderRes.status, 200, query || 'omitted');
+    assert.deepEqual(((await outsiderRes.json()) as { observations: unknown[] }).observations, []);
+  }
+});

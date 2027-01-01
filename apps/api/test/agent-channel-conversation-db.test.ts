@@ -51,18 +51,22 @@ async function say(spaceId: string, userId: string, content: string, extra: { pa
 }
 
 /** What the runtime is handed for this source when it asks for its next work. */
-async function claim(sourceId: string): Promise<AgentEventConversation | null> {
+async function claimEvent(sourceId: string) {
   const query = new URLSearchParams({
     protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION, adapter_version: 'conversation-test', worker_id: 'conversation-test',
     capabilities: AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES.join(','), limit: '100',
   });
   const response = await app.request(`/channel/events?${query}`, { headers: { authorization: `Bearer ${bearer}` } });
-  const body = await response.json() as { events: Array<{ source_id: string; conversation: AgentEventConversation | null }> };
+  const body = await response.json() as { events: Array<{ source_id: string; payload: Record<string, unknown>; conversation: AgentEventConversation | null }> };
   assert.equal(response.status, 200, JSON.stringify(body));
   const event = body.events.find((item) => item.source_id === sourceId);
   assert.ok(event, 'the event is delivered');
   await db.update(agentChannelEvents).set({ status: 'completed' }).where(eq(agentChannelEvents.org_id, orgId));
-  return event.conversation;
+  return event;
+}
+
+async function claim(sourceId: string) {
+  return (await claimEvent(sourceId)).conversation;
 }
 
 before(async () => {
@@ -96,7 +100,7 @@ before(async () => {
 
 after(async () => {
   for (const table of [
-    'notifications', 'agent_channel_delivery_attempts', 'agent_channel_cursors', 'agent_channel_connections', 'agent_channel_tokens',
+    'notifications', 'agent_channel_delivery_attempts', 'agent_channel_cursors', 'agent_channel_connections', 'agent_channel_tokens', 'mcp_tokens',
     'action_receipts', 'agent_cooperative_log', 'agent_actions', 'agent_channel_events', 'message_attachments', 'files', 'document_comment_replies', 'document_comments', 'documents',
     'drive_members', 'drives', 'task_comments', 'tasks', 'projects', 'messages',
   ]) await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${orgId}`);
@@ -220,10 +224,15 @@ test('a document comment arrives with the title and its own thread only', async 
   const ask = await reply(root, maya, '@claude which is shortest?');
   const publish = (replyId: string | null) => publishAgentChannelEvent({
     orgId, employeeId, kind: 'document.commented', sourceKind: 'document_comment', sourceId: root, actorUserId: maya,
-    idempotencyKey: `test:${root}:${replyId}`, payload: { document_id: documentId, comment_id: root, reply_id: replyId, text: 'x' },
+    idempotencyKey: `test:${root}:${replyId}`, payload: { document_id: documentId, comment_id: root, reply_id: replyId, text: 'x', anchor_quote: 'Quoted words' },
   });
+  const allow = randomUUID(), limited = randomUUID();
+  await db.execute(sql`INSERT INTO mcp_tokens(id, org_id, agent_employee_id, principal_kind, name, token_hash, token_prefix, scopes, created_by)
+    VALUES (${allow}, ${orgId}, ${employeeId}, 'agent', 'Test', ${allow}, 'allows', ARRAY['read:workspace'], ${maya})`);
   await publish(ask);
-  assert.deepEqual(await claim(root), {
+  const open = await claimEvent(root);
+  assert.equal(open.payload.anchor_quote, 'Quoted words');
+  assert.deepEqual(open.conversation, {
     title: 'Name ideas',
     author: 'Maya',
     author_is_agent: false,
@@ -235,6 +244,19 @@ test('a document comment arrives with the title and its own thread only', async 
   });
   await publish(null);
   assert.equal((await claim(root))?.author, 'Sam');
+  const followUp = await reply(root, maya, 'Please confirm.');
+  await publish(followUp);
+  await db.execute(sql`INSERT INTO mcp_tokens(id, org_id, agent_employee_id, principal_kind, name, token_hash, token_prefix, scopes, created_by)
+    VALUES (${limited}, ${orgId}, ${employeeId}, 'agent', 'Test', ${limited}, 'limited', '{}'::text[], ${maya})`);
+  const restricted = await claimEvent(root);
+  assert.equal(restricted.conversation?.author, 'Maya');
+  assert.equal(restricted.payload.document_id, documentId);
+  assert.equal(restricted.payload.comment_id, root);
+  assert.equal(restricted.payload.reply_id, followUp);
+  assert.equal(restricted.payload.text, 'x');
+  assert.doesNotMatch(JSON.stringify(restricted), /Name ideas|Quoted words/);
+  assert.match(JSON.stringify(restricted), /no access to documents/i);
+  await db.execute(sql`DELETE FROM mcp_tokens WHERE org_id = ${orgId} AND id IN (${allow}, ${limited})`);
 });
 
 test('a failed run and a stranger are both answered in the thread, and nothing answers back', async () => {

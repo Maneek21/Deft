@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PART_TWO, uiTestParts } from './run-ui-tests.mjs';
+import { PINNED_PARTS, uiTestConcurrency, uiTestParts } from './run-ui-tests.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
@@ -15,20 +15,31 @@ const onDisk = readdirSync(new URL('../apps/web/src/ui-tests', import.meta.url),
 
 test('the parts together are the full list, each file once', () => {
   const parts = uiTestParts();
+  assert.equal(parts.length, 4);
   assert.ok(onDisk.length > 100, `found ${onDisk.length} files`);
   for (const part of parts) assert.ok(part.length > 0);
   assert.deepEqual(parts.flat().sort(), onDisk);
 });
 
-test('every file named for part 2 exists and is named once', () => {
-  assert.deepEqual(PART_TWO.filter((name) => !onDisk.includes(`src/ui-tests/${name}`)), []);
-  assert.equal(new Set(PART_TWO).size, PART_TWO.length);
+test('part 4 is dedicated to task-screens-mounted.test.ts', () => {
+  const parts = uiTestParts();
+  assert.deepEqual(parts[3], ['src/ui-tests/task-screens-mounted.test.ts']);
+});
+
+test('every pinned file exists on disk and is named once', () => {
+  const pinned = PINNED_PARTS.flat();
+  assert.deepEqual(pinned.filter((name) => !onDisk.includes(`src/ui-tests/${name}`)), []);
+  assert.equal(new Set(pinned).size, pinned.length);
 });
 
 test('a part that does not exist is refused', () => {
-  for (const part of [[], ['0/2'], ['3/2'], ['1/3'], ['1']]) {
+  for (const part of [[], ['0/4'], ['5/4'], ['1/2'], ['1/3'], ['1']]) {
     const run = spawnSync(process.execPath, ['scripts/run-ui-tests.mjs', ...part], { cwd: repoRoot, encoding: 'utf8' });
     assert.equal(run.status, 1, part[0]);
     assert.match(run.stderr, /usage: /);
   }
+});
+
+test('uiTestConcurrency bounds default concurrency by CPU count', () => {
+  assert.deepEqual([1, 2, 3, 4, 8].map((cpus) => uiTestConcurrency(cpus)), [1, 1, 2, 2, 2]);
 });

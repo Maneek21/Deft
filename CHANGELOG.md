@@ -10,6 +10,64 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.183] — 2027-01-01 (prerelease)
+
+Repairs for everyday work: long lists that keep their place, titles that are saved when you move on, and quick reactions.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **No database upgrade from 182.** The schema stays at `0.3.0-preview.182`. From 174 to 181, make a backup, stop the old app and run `pnpm db:upgrade`. From 173 or older, read **Before you upgrade** of 174 below as well.
+- **To go back to 182,** start it again with the same database.
+- **A new Knowledge page that an agent proposed before the update** may have to be proposed again, when its title gets a different address now.
+- **An API client that reads the task table page by page,** sorted by Size, Updated, Start or Due, starts again from the first page after the update.
+- **Reload open pages** after the update.
+
+### Added
+
+- **Quick reactions in rooms.** Point at a message and press 👍, ❤️ or 🎉. They show when you use a mouse and the window is wide enough. Every other emoji is still in the picker.
+- **Typing in the menu of a message goes to the entry that starts with it,** as in the other menus.
+- A copied task keeps its size.
+
+### Changed
+
+- **The Team card leaves out people who were invited and never signed in,** as long as they have no open task that you can see.
+- **The number of your tasks on a project on Home counts shared tasks too,** where you are an additional person. Each task counts once.
+- **One-to-one notes can be read and changed by the owner or admin who made them, while they are an owner or admin.** Nothing is deleted: the notes are there again if the role comes back.
+- **Task sizes sort from XS to XL,** in the table and in the CSV file. Other sizes follow by name, and tasks without a size come last.
+- **The "Unblock dependents" workflow tells people once the last open blocker of a task is finished,** and not while another one still holds it up.
+- **A paused plan goes on at the earliest step that isn't done,** also when you added one. If the steps change while you approve or resume the plan, Deft asks you to look at it again. A step that has started can't be edited any more.
+- **When Deft sends you to sign in again, the page stops asking the server in the background.** An upload to Drive tries once more when your session could be renewed.
+- **Agents follow the workspace's setting for documents everywhere:** in links, mentions and project updates.
+- Team calendar links show the name the team gave them, and details of a personal calendar link only to its owner.
+- The preview before removing a member follows the same rules as the removal.
+- If your OpenAI key may not use Deft's default small model, three more jobs remember the fallback: drafts of actions, the check of answers, and sorting chats.
+
+### Fixed
+
+- **A long task table sorted by Updated, Start or Due no longer skips tasks** that were saved within the same fraction of a second, for example by an import. The Inbox page keeps its place in the same way.
+- **The title of a document or spreadsheet is saved when you go to another page** before it was saved.
+- **The speaking ring in a call** goes out when somebody stops talking, and appears for people who join later.
+- **Accepting or rejecting a suggestion in a document** reaches everybody who has it open and is connected.
+- **New Knowledge pages with a title in any script, or with the same title as another page,** get an address of their own that works.
+- **Switching a connected tool on or off** shows what is really saved, and is kept apart from its approval setting.
+- **A browser alert is saved together with the job that sends it.**
+- When two people change the same task, or undo something, at the same moment, the second change looks at the task again first.
+- Notices about replies go to the people who had replied by then, up to 50 of them, in the right order.
+- Search, workspace numbers and team summaries leave out the steps of an agent's work, like the chat does.
+- **Before Defty prepares a CSV import,** it checks that you may write in the app you chose.
+- When a tool's setting could not be saved, Integrations says so and lets you apply your choice again.
+- Two manager settings saved at the same moment are both kept.
+- A daily event's reminder "one day before" names the right day after a short pause of the server.
+- In menus and in Drive, the keyboard stays where you were when an entry goes away. Escape and Cancel work for a new folder, and pressing New folder again keeps the name you typed.
+- A link to an agent's schedules opens at that agent, and rows of tabs no longer jump back when you scroll them.
+- **Task details and the history of a task are much smaller to load** in a workspace with profile photos.
+
+### Known limits
+
+- An API client that reads `GET /api/inbox` page by page can miss an entry when several arrived within the same millisecond. The number of unread entries is counted separately.
+- The known limits of 177 below still apply.
+
 ## [0.3.0-preview.182] — 2027-01-01 (prerelease)
 
 Your team's own emoji in messages, pictures and tables on slides, and unread counts that are quick and right.

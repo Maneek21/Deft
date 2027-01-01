@@ -1,4 +1,4 @@
-import { and, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { and, inArray, isNotNull, isNull, ne, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { users, webSessions } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
@@ -20,6 +20,17 @@ export function canSignIn(kind: string | null | undefined): boolean {
  */
 export function awaitsInvitation(account: { password_hash: string | null; email_verified: boolean }): boolean {
   return !account.password_hash && !account.email_verified;
+}
+
+/**
+ * SQL form of `awaitsInvitation`: no password (null or empty) and not verified.
+ * Evaluates to a boolean so callers never select password data.
+ */
+export function awaitsInvitationSql(account: {
+  password_hash: SQLWrapper;
+  email_verified: SQLWrapper;
+} = users): SQL<boolean> {
+  return sql<boolean>`(coalesce(${account.password_hash}, '') = '' AND NOT coalesce(${account.email_verified}, false))`;
 }
 
 /** Defty's email, in any letter case, can't be used to sign up or be invited. */

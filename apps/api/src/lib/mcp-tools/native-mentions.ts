@@ -1,5 +1,5 @@
 import { NativeMentionSearchArgsSchema, NativeMentionResolveArgsSchema, NATIVE_MENTION_AGENT_GUIDANCE } from '../native-mention-agent-contract.js';
-import { searchAgentNativeMentions, resolveAgentNativeMentions } from '../native-mention-agent-reads.js';
+import { rightsOfKey, searchAgentNativeMentions, resolveAgentNativeMentions } from '../native-mention-agent-reads.js';
 import { nativeMentionsEnabled } from '../native-mentions.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { withoutRefusedTools } from './personal-access.js';
@@ -16,12 +16,12 @@ export async function agentNativeMentionsSearch(args: unknown, ctx: ToolContext)
   const actor = await caller(ctx);
   if (!actor) return errorResult('Native mentions require an active bound employee and read:workspace');
   if (!nativeMentionsEnabled()) return textResult({ enabled: false, items: [] });
-  return textResult({ enabled: true, items: await searchAgentNativeMentions(actor, parsed.data.query, ctx.token_id ? ctx.scopes : undefined), usage: ctx.room?.personal ? withoutRefusedTools(NATIVE_MENTION_AGENT_GUIDANCE) : NATIVE_MENTION_AGENT_GUIDANCE });
+  return textResult({ enabled: true, items: await searchAgentNativeMentions(actor, parsed.data.query, rightsOfKey(ctx)), usage: ctx.room?.personal ? withoutRefusedTools(NATIVE_MENTION_AGENT_GUIDANCE) : NATIVE_MENTION_AGENT_GUIDANCE });
 }
 export async function agentNativeMentionsResolve(args: unknown, ctx: ToolContext) {
   const parsed = NativeMentionResolveArgsSchema.safeParse(args);
   if (!parsed.success) return errorResult('Invalid native references');
   const actor = await caller(ctx);
   if (!actor) return errorResult('Native mentions require an active bound employee and read:workspace');
-  return textResult({ items: await resolveAgentNativeMentions(actor, parsed.data.refs, ctx.token_id ? ctx.scopes : undefined), untrusted: true });
+  return textResult({ items: await resolveAgentNativeMentions(actor, parsed.data.refs, rightsOfKey(ctx)), untrusted: true });
 }

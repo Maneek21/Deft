@@ -142,7 +142,7 @@ before(async () => {
   const { decisionRoutes } = await import('../src/routes/decisions.js');
   const { dashboardRoutes } = await import('../src/routes/dashboard.js');
   const { searchRoutes } = await import('../src/routes/search.js');
-  const { knowledgeRoutes } = await import('../src/routes/knowledge.js');
+  const { knowledgeRoutes, knowledgeAggRoutes } = await import('../src/routes/knowledge.js');
   const { channelHookAdminRoutes } = await import('../src/routes/channel-hooks.js');
   const { spaceRoutes } = await import('../src/routes/spaces.js');
   const { pinRoutes } = await import('../src/routes/pins.js');
@@ -153,6 +153,7 @@ before(async () => {
   routes.route('/api/decisions', decisionRoutes);
   routes.route('/api/dashboard', dashboardRoutes);
   routes.route('/api/search', searchRoutes);
+  routes.route('/api/knowledge', knowledgeAggRoutes);
   // The /api/spaces routers in the order the app mounts them, so the per-room
   // Knowledge search is reached through the same route order.
   routes.route('/api/spaces', channelHookAdminRoutes);
@@ -384,4 +385,78 @@ test('the role check fails closed', async (t) => {
   assert.equal(await isGuestMember(org, guest), true);
   assert.equal(await isGuestMember(org, formerMember), true, 'inactive membership');
   assert.equal(await isGuestMember(org, outsider), true, 'no membership');
+});
+
+test('knowledge list and room list bound page, offset and limit', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const p1 = randomUUID(), p2 = randomUUID(), p3 = randomUUID();
+  const extraIds = [p1, p2, p3];
+  try {
+    for (const [index, id] of extraIds.entries()) {
+      await db.execute(sql`INSERT INTO wiki_pages (id, org_id, title, slug, summary, content, type, scope, user_id, space_id, origin_space_id, created_via, is_deleted, updated_at)
+        VALUES (${id}, ${org}, ${`Procedure page ${index + 1} ${run}`}, ${`proc-${index + 1}-${run}`}, ${`Summary ${index + 1}`}, ${`Procedure body ${index + 1}`},
+          'procedure', 'space', ${owner}, ${guestRoom}, ${guestRoom}, 'manual', false, NOW() + ${`${20 + index} minutes`}::interval)`);
+    }
+
+    const defaults = await json(member, '/api/knowledge');
+    assert.equal(defaults.page, 1);
+    assert.equal(defaults.limit, 50);
+    assert.equal(defaults.entries.length, Math.min(defaults.total, 50));
+    assert.ok(keysIn(defaults).has('org-plain'));
+
+    const guestView = keysIn(await json(guest, '/api/knowledge?page=1&limit=50'));
+    assertOnly(guestView, guestSees, 'guest Knowledge page', ['space-room', 'org-from-room']);
+
+    const page1 = await json(member, '/api/knowledge?type=procedure&page=1&limit=2');
+    assert.equal(page1.page, 1);
+    assert.equal(page1.limit, 2);
+    assert.equal(page1.total, 3);
+    assert.deepEqual(page1.entries.map((entry: any) => entry.id), [p3, p2]);
+
+    const page2 = await json(member, '/api/knowledge?type=procedure&page=2&limit=2');
+    assert.equal(page2.page, 2);
+    assert.equal(page2.limit, 2);
+    assert.equal(page2.total, 3);
+    assert.deepEqual(page2.entries.map((entry: any) => entry.id), [p1]);
+
+    for (const rawPage of ['0', '-4', 'abc', '2junk', '1.5', '999999999', '999999999999999999999']) {
+      const fallback = await json(member, `/api/knowledge?type=procedure&page=${rawPage}&limit=2`);
+      assert.equal(fallback.page, 1, `page=${rawPage}`);
+      assert.equal(fallback.limit, 2, `page=${rawPage}`);
+      assert.equal(fallback.total, 3);
+      assert.deepEqual(fallback.entries.map((entry: any) => entry.id), [p3, p2], `page=${rawPage}`);
+    }
+
+    for (const rawLimit of ['0', '-5', 'abc', '2junk', '1.5']) {
+      const defaultLimit = await json(member, `/api/knowledge?type=procedure&limit=${rawLimit}`);
+      assert.equal(defaultLimit.limit, 50, `limit=${rawLimit}`);
+      assert.deepEqual(defaultLimit.entries.map((entry: any) => entry.id), [p3, p2, p1], `limit=${rawLimit}`);
+    }
+
+    for (const rawLimit of ['500', '999999999999999999999']) {
+      const maxLimit = await json(member, `/api/knowledge?type=procedure&limit=${rawLimit}`);
+      assert.equal(maxLimit.limit, 100, `limit=${rawLimit}`);
+      assert.deepEqual(maxLimit.entries.map((entry: any) => entry.id), [p3, p2, p1], `limit=${rawLimit}`);
+    }
+
+    const roomDefault = await json(member, `/api/spaces/${guestRoom}/knowledge?type=procedure`);
+    assert.deepEqual(roomDefault.entries.map((entry: any) => entry.id), [p3, p2, p1]);
+
+    const roomTwo = await json(member, `/api/spaces/${guestRoom}/knowledge?type=procedure&limit=2`);
+    assert.deepEqual(roomTwo.entries.map((entry: any) => entry.id), [p3, p2]);
+
+    for (const rawLimit of ['0', '-5', 'abc', '2junk', '1.5', '500', '999999999999999999999']) {
+      const roomBounded = await json(member, `/api/spaces/${guestRoom}/knowledge?type=procedure&limit=${rawLimit}`);
+      assert.deepEqual(roomBounded.entries.map((entry: any) => entry.id), [p3, p2, p1], `room limit=${rawLimit}`);
+    }
+
+    for (const qs of ['?limit=2', '?limit=0', '?limit=abc']) {
+      const denied = await call(guest, `/api/spaces/${otherRoom}/knowledge${qs}`);
+      assert.equal(denied.status, 403, `unauthorized room ${qs}`);
+    }
+  } finally {
+    for (const id of extraIds) {
+      await db.execute(sql`DELETE FROM wiki_pages WHERE org_id = ${org} AND id = ${id}`);
+    }
+  }
 });

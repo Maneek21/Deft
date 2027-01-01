@@ -41,6 +41,7 @@ import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js'
 import { newWikiPageNotices, queueNewWikiPageNotices, writeWikiNotices } from '../lib/wiki-notices.js';
 import { changedParts } from '@deft/shared/knowledge-changes';
 import { buildWikiGraphEdges, type WikiGraphNodeFacts } from '../lib/wiki-graph-edges.js';
+import { insertWikiPageWithRetry, newWikiPageBaseSlug } from '../lib/wiki-page-slug.js';
 
 export const wikiRoutes = new Hono();
 
@@ -48,16 +49,6 @@ export const wikiRoutes = new Hono();
 const { previous_content: _previousContent, ...pageColumns } = getTableColumns(wikiPages);
 /** The same for the export file, without the embedding: search makes it from the text, and nothing reads it from the file. */
 const { embedding: _embedding, ...exportColumns } = pageColumns;
-
-// Helper: generate slug from title
-function slugify(title: string): string {
-  return title.toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 80);
-}
 
 function visibleWikiOpsLogCondition(userId: string, orgId: string) {
   // The readable pages are found once for the whole query: the log has many entries for each page.
@@ -1265,20 +1256,10 @@ wikiRoutes.post('/', async (c) => {
       }
     }
 
-    let slug = slugify(title);
-
-    // Ensure unique slug within org
-    const [existing] = await db.select({ id: wikiPages.id })
-      .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug)))
-      .limit(1);
-
-    if (existing) {
-      slug = `${slug}-${Date.now().toString(36)}`;
-    }
+    const baseSlug = newWikiPageBaseSlug(title);
 
     const createPage = async (tx: CoreDatabaseTransaction) => {
-      const [created] = await tx.insert(wikiPages).values({
+      const created = await insertWikiPageWithRetry(baseSlug, (slug) => tx.insert(wikiPages).values({
         org_id: user.org_id,
         scope,
         space_id: scope === 'space' ? space_id : null,
@@ -1294,8 +1275,7 @@ wikiRoutes.post('/', async (c) => {
         metadata: metadata ?? null,
         confidence: confidence ?? 1.0,
         tags: tags && tags.length > 0 ? tags : [],
-      }).returning(pageColumns);
-      if (!created) throw new Error('Page insert returned no row');
+      }).onConflictDoNothing({ target: [wikiPages.org_id, wikiPages.slug] }).returning(pageColumns));
       // A person tagged in the new page is told without a separate action.
       await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
         { kind: 'wiki_page', id: created.id }, created.content, { previous: null });

@@ -24,7 +24,7 @@ import { sql, eq, and, inArray, type SQL } from 'drizzle-orm';
 import { holdRoom } from '../space-membership.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from '../people-visibility.js';
 import { db } from '../db.js';
-import { saveAgentMentions, type AgentMentionResult } from '../native-mentions.js';
+import { nativeMentionRecipients, saveAgentMentions, type AgentMentionResult } from '../native-mentions.js';
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
 import { agentMentionWriteRefs } from '../native-mention-agent-writes.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../task-assignment-revision.js';
@@ -62,11 +62,12 @@ import {
 } from '../employee-chat-post-guard.js';
 import { getProjectResolvedConfig } from '../project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from '../task-status-machine.js';
-import { spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../task-recurrence-service.js';
+import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../task-recurrence-service.js';
+import { runWithHeldAccounts } from '../task-held.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { canAddTasksToProjectSql } from '../project-visibility.js';
 import { projectVisibleToAudienceSql, taskVisibleToAudienceSql } from '../defty-audience.js';
-import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
+import { assigneeRefusal, resolveAssignableAssigneeId, resolveAssigneeWithMatches } from '../resolve-assignee.js';
 import { NAME_OF_ANOTHER_TOO, nameTheProject, PROJECT_SAID_TWICE, projectForTask, saysProject, type TaskProject } from '../resolve-project-target.js';
 import { startTaskRules } from '../task-rules.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
@@ -299,16 +300,18 @@ type AccessibleTaskSnapshot = {
   assignee_id: string | null;
   due_date: Date | null;
   project_id: string;
+  recurrence: string | null;
   updated_at: Date;
 };
 
 export async function loadAccessibleTaskForEmployee(
   taskId: string,
   ctx: ToolContext,
+  executor: Pick<typeof db, 'select'> = db,
 ): Promise<{ task: AccessibleTaskSnapshot; userId: string } | null> {
-  const access = await loadEmployeeProjectAccess(ctx);
+  const access = await loadEmployeeProjectAccess(ctx, executor);
   if (!access.resolved) return null;
-  const [task] = await db
+  const [task] = await executor
     .select({
       id: tasks.id,
       title: tasks.title,
@@ -318,6 +321,7 @@ export async function loadAccessibleTaskForEmployee(
       assignee_id: tasks.assignee_id,
       due_date: tasks.due_date,
       project_id: tasks.project_id,
+      recurrence: tasks.recurrence,
       updated_at: tasks.updated_at,
     })
     .from(tasks)
@@ -336,8 +340,13 @@ export async function loadAccessibleTaskForEmployee(
   return task ? { task, userId: access.userId } : null;
 }
 
-async function taskVisibleToUser(taskId: string, userId: string, orgId: string): Promise<boolean> {
-  const [row] = await db
+async function taskVisibleToUser(
+  taskId: string,
+  userId: string,
+  orgId: string,
+  executor: Pick<typeof db, 'select'> = db,
+): Promise<boolean> {
+  const [row] = await executor
     .select({ id: tasks.id })
     .from(tasks)
     .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, orgId)))
@@ -361,6 +370,7 @@ export async function verifyParentMessageMatches(
         eq(messages.id, parentId),
         eq(messages.org_id, orgId),
         eq(messages.space_id, spaceId),
+        isNotHiddenMessageSql(messages.metadata),
       ),
     )
     .limit(1);
@@ -372,8 +382,9 @@ async function verifyMessageVisibleToUser(
   messageId: string,
   userId: string,
   orgId: string,
+  executor: Pick<typeof db, 'select'> = db,
 ): Promise<boolean> {
-  const [row] = await db
+  const [row] = await executor
     .select({ id: messages.id })
     .from(messages)
     .innerJoin(spaceMembers, and(
@@ -874,16 +885,37 @@ export async function executeTaskUpdate(
     let updatedRow: typeof tasks.$inferSelect | null = null;
     let row: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
     const editedMeanwhile: { task: typeof tasks.$inferSelect | null } = { task: null };
+    let assigneeRefused: string | null = null;
+    let accessLost = false;
 
     if (typeof update.description === 'string' || typeof update.status === 'string' || 'assignee_id' in update || (opts?.basis && Object.keys(update).length > 0)) {
-      const txResult = await db.transaction(async (tx) => {
-        const lockQuery = tx.select().from(tasks)
-          .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
-        const [before] = typeof (lockQuery as { for?: unknown }).for === 'function'
-          // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-          ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
-          : await lockQuery;
-        if (!before || before.is_deleted) return { row: null, updated: null };
+      const recurrenceAssigneeId = typeof update.status === 'string' && isRecurrenceTerminalStatus(update.status) && existingTask.recurrence
+        ? existingTask.assignee_id
+        : null;
+      const mentionRecipientIds = typeof update.description === 'string' ? nativeMentionRecipients(update.description) : [];
+      const txResult = await runWithHeldAccounts(
+        (fn) => db.transaction(fn),
+        [shadowUserId, typeof update.assignee_id === 'string' ? update.assignee_id : null, recurrenceAssigneeId, ...mentionRecipientIds],
+        async (tx, held, needAccounts) => {
+          const lockQuery = tx.select().from(tasks)
+            .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
+          const [before] = typeof (lockQuery as { for?: unknown }).for === 'function'
+            // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+            ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
+            : await lockQuery;
+          if (!before || before.is_deleted) return { row: null, updated: null };
+          if (typeof update.status === 'string' && isRecurrenceTerminalStatus(update.status) && before.recurrence
+            && !('assignee_id' in update) && before.assignee_id && !held.has(before.assignee_id)) {
+            needAccounts([before.assignee_id]);
+          }
+          const liveAccessible = await loadAccessibleTaskForEmployee(args.task_id, ctx, tx);
+          if (!liveAccessible
+            || (opts?.sourceReaderUserId && !(await taskVisibleToUser(before.id, opts.sourceReaderUserId, ctx.org_id, tx)))
+            || (opts?.sourceReaderUserId && typeof sourceMessageId === 'string' && sourceMessageId.trim()
+              && !(await verifyMessageVisibleToUser(sourceMessageId, opts.sourceReaderUserId, ctx.org_id, tx)))) {
+            accessLost = true;
+            return { row: null, updated: null };
+          }
         // An edit that was being saved while this waited for the row.
         if (editedSince(opts?.basis, before, patch, opts?.review).length > 0) {
           editedMeanwhile.task = before;
@@ -933,6 +965,11 @@ export async function executeTaskUpdate(
             const assignedIdx = activityEntries.findIndex((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
             if (assignedIdx >= 0) activityEntries.splice(assignedIdx, 1);
           } else {
+            if (typeof update.assignee_id === 'string' && update.assignee_id
+              && !(await resolveAssignableAssigneeId(update.assignee_id, ctx.org_id, giver, tx))) {
+              assigneeRefused = update.assignee_id;
+              return { row: null, updated: null };
+            }
             const assignedEntry = activityEntries.find((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
             if (assignedEntry) assignedEntry.old_value = before.assignee_id ?? null;
           }
@@ -962,9 +999,15 @@ export async function executeTaskUpdate(
           }]);
         }
         return { row: saved[0], updated: saved[0] };
-      });
+        },
+      );
       const refused = editedMeanwhile.task && await refuseIfEdited(editedMeanwhile.task);
       if (refused) return refused;
+      if (accessLost) return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
+      if (assigneeRefused) {
+        const { body } = await assigneeRefusal(assigneeRefused, ctx.org_id, giver, `assignee_id ${assigneeRefused} not found in caller's org`);
+        return errorResult(`task_update: ${body.error}`);
+      }
       if (invalidStatusTransition.value) return refuseMove(invalidStatusTransition.value);
       row = txResult.row;
       updatedRow = txResult.updated;
@@ -1363,7 +1406,7 @@ export async function postingOnlyTargetRefusal(
       const [parent] = await db
         .select({ space_id: messages.space_id })
         .from(messages)
-        .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
+        .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata)))
         .limit(1);
       // A thread outside its channels is answered exactly like a missing one,
       // so the answer names no room and says nothing about the message.
@@ -1490,7 +1533,7 @@ export async function sendMessage(
     const [parent] = await db
       .select({ id: messages.id, space_id: messages.space_id })
       .from(messages)
-      .where(and(eq(messages.id, target.thread_id), eq(messages.org_id, ctx.org_id)))
+      .where(and(eq(messages.id, target.thread_id), eq(messages.org_id, ctx.org_id), isNotHiddenMessageSql(messages.metadata)))
       .limit(1);
     // A thread in a space this employee cannot access is reported exactly
     // like a missing one (no space id).

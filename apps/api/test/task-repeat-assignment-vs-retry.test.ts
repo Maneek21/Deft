@@ -1,6 +1,6 @@
 import { describe, test, mock } from 'node:test';
 import { workflowRuleSettings } from '@deft/db/task-rules';
-import { holdAccount, holdAccounts, tasksStillOpen } from '../src/lib/task-held.js';
+import { holdAccount, holdAccounts, isMissingHeldAccountError, runWithHeldAccounts, tasksStillOpen } from '../src/lib/task-held.js';
 import { holdAccountsForTaskParent } from '../src/lib/task-parent.js';
 import assert from 'node:assert/strict';
 
@@ -21,7 +21,9 @@ const noTaskRules = { startTaskRules: async (..._args: unknown[]): Promise<strin
   // A rule's web address is covered by task-rule-web-send-db.test.ts.
   WEB_SEND_STEP: 'send_to_address', workflowRuleSettings, queueMessage: async (..._args: unknown[]) => null,
   // What the writers ask again once they hold the task, as it is.
-  holdAccount, holdAccounts, holdAccountsForTaskParent, tasksStillOpen };
+  holdAccount, holdAccounts, isMissingHeldAccountError, runWithHeldAccounts, holdAccountsForTaskParent, tasksStillOpen,
+  nativeMentionRecipients: () => [] as string[],
+  isRecurrenceTerminalStatus: (status: unknown) => status === 'done' || status === 'cancelled' };
 const enqueuedJobs: Array<{ queue: string; name: string; data: Record<string, unknown>; opts?: Record<string, unknown> }> = [];
 const emittedProgress: Array<Record<string, unknown>> = [];
 
@@ -906,6 +908,8 @@ describe('repeat task assignment vs job retry', () => {
             from: (t: unknown) => { table = t; return q; },
             where: () => q,
             innerJoin: () => q,
+            leftJoin: () => q,
+            orderBy: () => q,
             for: async () => q.limit(),
             limit: async () => {
               if (table === schema.tasks) return [structuredClone(liveRow)];
@@ -1025,6 +1029,8 @@ describe('repeat task assignment vs job retry', () => {
           const q: any = {
             from: (t: unknown) => { table = t; return q; },
             where: () => q,
+            orderBy: () => q,
+            for: async () => q.limit(),
             limit: async () => {
               if (table === schema.tasks) return [structuredClone(liveRow)];
               if (table === schema.workflowRules) {
@@ -1839,6 +1845,7 @@ describe('repeat task assignment vs job retry', () => {
             where: () => q,
             innerJoin: () => q,
             leftJoin: () => q,
+            orderBy: () => q,
             limit: async () => rows(),
             for: async () => rows(),
             then: (yes: any, no: any) => Promise.resolve(rows()).then(yes, no),
@@ -2074,7 +2081,9 @@ describe('repeat task assignment vs job retry', () => {
           const q: any = {
             from: (t: unknown) => { table = t; return q; },
             innerJoin: () => q,
+            leftJoin: () => q,
             where: () => q,
+            orderBy: () => q,
             limit: async () => rows(),
             for: async () => rows(),
             then: (yes: any, no: any) => Promise.resolve(rows()).then(yes, no),
@@ -2313,8 +2322,12 @@ describe('repeat task assignment vs job retry', () => {
           const q: any = {
             from: (t: unknown) => { table = t; return q; },
             where: () => q,
+            innerJoin: () => q,
+            leftJoin: () => q,
+            orderBy: () => q,
             limit: async () => rows(),
             for: async () => rows(),
+            then: (yes: any, no: any) => Promise.resolve(rows()).then(yes, no),
           };
           return q;
         },
@@ -2337,6 +2350,7 @@ describe('repeat task assignment vs job retry', () => {
         'isTaskStatus', 'TASK_STATUS_MESSAGE', 'getProjectResolvedConfig',
         'isValidTransition', 'allowedNextStatuses', 'spawnNextRecurringTaskIfNeeded',
         'getIO', 'logAuditEvent', 'DEFTY_NAME', 'emitCurrentMessageToSpaceViewers', 'startTaskRules', 'options', 'refusedMoveCopy',
+        'holdAccounts', 'runWithHeldAccounts', 'tasksStillOpen', 'isRecurrenceTerminalStatus',
         `${compiledNative}; return runNative`,
       )(
         schema.tasks, schema.projects, schema.agentActions, schema.taskActivity, orm.eq, orm.and, writableTaskCondition,
@@ -2344,6 +2358,7 @@ describe('repeat task assignment vs job retry', () => {
         priorityTools.isTaskStatus, priorityTools.TASK_STATUS_MESSAGE, async () => resolvedConfig,
         isValidTransition, allowedNextStatuses, async () => ({ created: false, nextTaskId: null }),
         () => null, async () => {}, 'Defty', async () => {}, noTaskRules.startTaskRules, undefined, refusedMoveCopy,
+        holdAccounts, runWithHeldAccounts, tasksStillOpen, noTaskRules.isRecurrenceTerminalStatus,
       );
       const res = await runNative(nc.action, nc.params);
       assert.equal(res.success, nc.expectOk, `${nc.action} from ${nc.startStatus} expected success=${nc.expectOk}, got ${JSON.stringify(res)}`);

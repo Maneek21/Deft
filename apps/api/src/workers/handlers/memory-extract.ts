@@ -5,6 +5,7 @@ import { logId } from '../../lib/log-metadata.js';
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { lockWikiPageForLinkWrite } from '../../lib/wiki-page-link-lock.js';
+import { guardNewWikiPageSlug, insertWikiPageWithRetry } from '../../lib/wiki-page-slug.js';
 import { messages, wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions } from '@deft/db/schema';
 import { eq, and, desc, sql, inArray } from 'drizzle-orm';
 import { picturesAsLinks } from '../../lib/defty-pictures.js';
@@ -283,7 +284,7 @@ async function executeWikiIngest(
   extraTags: string[] = [],
   referencedUserIds: string[] = [],
   spaceId?: string,
-): Promise<void> {
+): Promise<string | null> {
   if (result.action === 'update' && result.slug) {
     // Find the existing page
     const [existing] = await db.select()
@@ -349,23 +350,15 @@ async function executeWikiIngest(
         console.warn(`[memory-extract] failed to enqueue embed-content for wiki_page ${logId(existing.id)} (message ${logId(messageId)})`);
       }
 
-      return;
+      return existing.slug;
     }
   }
 
   // CREATE a new page
   if (result.action === 'create') {
-    let slug = result.slug || slugify(result.title || 'untitled');
-
-    // Ensure unique slug
-    const [existingSlug] = await db.select({ id: wikiPages.id })
-      .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug)))
-      .limit(1);
-
-    if (existingSlug) {
-      slug = `${slug}-${Date.now().toString(36)}`;
-    }
+    const normalizedSlug = (typeof result.slug === 'string' ? slugify(result.slug) : '')
+      || (typeof result.title === 'string' ? slugify(result.title) : '');
+    const baseSlug = guardNewWikiPageSlug(normalizedSlug, 'untitled');
 
     const validTypes = ['concept', 'entity', 'decision', 'resource', 'procedure', 'preference', 'fact'] as const;
     const pageType = validTypes.includes(result.type as any) ? (result.type as typeof validTypes[number]) : 'fact';
@@ -381,8 +374,6 @@ async function executeWikiIngest(
       origin_user_id: userId,
       created_via: 'memory_extract',
       type: pageType,
-      title: result.title || slug.replace(/-/g, ' '),
-      slug,
       summary: result.summary || null,
       content: picturesAsLinks(result.content || ''),
       confidence: 0.9, // auto-extracted, slightly below human-created (1.0)
@@ -390,30 +381,41 @@ async function executeWikiIngest(
       referenced_user_ids: referencedUserIds.length > 0 ? referencedUserIds : [],
     };
 
-    let pageResult: typeof wikiPages.$inferSelect | undefined;
-    try {
-      [pageResult] = await db.insert(wikiPages).values(insertValues).returning();
-    } catch (err: any) {
-      // FK violation on space_id (e.g. space deleted, test fixture, or non-existent space)
-      // Drizzle wraps the pg error — check original cause or message for FK code 23503.
-      if (isForeignKeyViolation(err)) {
-        console.warn(`[memory-extract] provenance reference missing, creating page without invalid origin FK`);
-        [pageResult] = await db.insert(wikiPages).values({
-          ...insertValues,
-          origin_space_id: null,
-          origin_message_id: null,
-          origin_user_id: null,
-        }).returning();
-      } else {
+    // The (org_id, slug) unique index arbitrates concurrent creates.
+    const page = await insertWikiPageWithRetry(baseSlug, async (slug) => {
+      const row = {
+        ...insertValues,
+        title: result.title || slug.replace(/-/g, ' '),
+        slug,
+      };
+      try {
+        return await db.insert(wikiPages)
+          .values(row)
+          .onConflictDoNothing({ target: [wikiPages.org_id, wikiPages.slug] })
+          .returning();
+      } catch (err) {
+        // FK violation on space_id (e.g. space deleted, test fixture, or non-existent space)
+        // Drizzle wraps the pg error — check original cause or message for FK code 23503.
+        if (isForeignKeyViolation(err)) {
+          console.warn(`[memory-extract] provenance reference missing, creating page without invalid origin FK`);
+          return await db.insert(wikiPages)
+            .values({
+              ...row,
+              origin_space_id: null,
+              origin_message_id: null,
+              origin_user_id: null,
+            })
+            .onConflictDoNothing({ target: [wikiPages.org_id, wikiPages.slug] })
+            .returning();
+        }
         throw err;
       }
-    }
-    const page = pageResult;
+    });
 
     // Add citation
     await insertCitationWithProvenanceFallback({
       org_id: orgId,
-      page_id: page!.id,
+      page_id: page.id,
       source_type: 'message',
       source_id: messageId,
       source_space_id: spaceId ?? null,
@@ -423,28 +425,32 @@ async function executeWikiIngest(
 
     // Add links
     if (result.related_slugs && result.related_slugs.length > 0) {
-      await createLinksForPage(page!.id, orgId, result.related_slugs);
+      await createLinksForPage(page.id, orgId, result.related_slugs);
     }
 
     // Log
     await db.insert(wikiOpsLog).values({
       org_id: orgId,
       operation: 'create',
-      page_id: page!.id,
+      page_id: page.id,
       details: { source_message_id: messageId, title: result.title, type: pageType },
       performed_by: 'system',
     });
 
     console.log("[memory-extract] Created wiki page \"<redacted>\" (type: <redacted>)");
-    emitKnowledgeChange('knowledge:created', page!, messageId, spaceId);
+    emitKnowledgeChange('knowledge:created', page, messageId, spaceId);
 
     // Enqueue embedding generation for the new page.
     try {
-      await enqueue(QUEUE_NAMES.AGENT_JOBS, 'embed-content', { source_type: 'wiki_page', source_id: page!.id });
+      await enqueue(QUEUE_NAMES.AGENT_JOBS, 'embed-content', { source_type: 'wiki_page', source_id: page.id });
     } catch (err) {
       console.warn(`[memory-extract] failed to enqueue embed-content for wiki_page <redacted> (message ${logId(messageId)})`);
     }
+
+    return page.slug;
   }
+
+  return null;
 }
 
 /**
@@ -481,6 +487,7 @@ async function createLinksForPage(pageId: string, orgId: string, slugs: string[]
  */
 async function cascadeIngest(
   triggerPageSlug: string,
+  requestedSlug: string,
   newContent: string,
   orgId: string,
   messageId: string,
@@ -504,6 +511,9 @@ async function cascadeIngest(
         eq(wikiPages.org_id, orgId),
         eq(wikiPages.is_deleted, false),
         sql`${wikiPages.slug} != ${triggerPageSlug}`,
+        // A collision must not turn the originally named page into an update target.
+        requestedSlug && requestedSlug !== triggerPageSlug
+          ? sql`${wikiPages.slug} != ${requestedSlug}` : undefined,
         sql`search_vector @@ plainto_tsquery('english', ${searchQuery})`,
       ))
       .orderBy(sql`ts_rank(search_vector, plainto_tsquery('english', ${searchQuery})) DESC`)
@@ -642,12 +652,13 @@ export async function handleMemoryExtract(job: JobData): Promise<void> {
       const extraTags: string[] = isCommitmentFact(item.text) ? ['commitment'] : [];
       const referencedUserIds: string[] = isCommitmentFact(item.text) ? [userId] : [];
 
-      await executeWikiIngest(result, orgId, userId, messageId, extraTags, referencedUserIds, spaceId);
+      const savedSlug = await executeWikiIngest(result, orgId, userId, messageId, extraTags, referencedUserIds, spaceId);
 
       // Cascade ingest: update related pages (Karpathy pattern)
-      const triggerSlug = result.slug || (result.title ? slugify(result.title) : null);
-      if (triggerSlug && result.content) {
-        await cascadeIngest(triggerSlug, result.content, orgId, messageId, orgConfig);
+      if (savedSlug && result.content) {
+        const requestedSlug = typeof result.slug === 'string' && result.slug
+          ? result.slug : slugify(typeof result.title === 'string' ? result.title : '');
+        await cascadeIngest(savedSlug, requestedSlug, result.content, orgId, messageId, orgConfig);
       }
 
     } catch (err) {
