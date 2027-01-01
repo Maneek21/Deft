@@ -162,6 +162,18 @@ export async function buildModuleReadActor(
 /** The records and actions of installed apps: for members, so not for a guest or somebody who left. */
 const OF_AN_APP = /^(module|capability|app)_/;
 
+// Activity includes replies. Exclude the hidden ids in the same time window
+// via the partial index, without reading the contents of large work steps.
+function visibleActivitySince(since: Date): SQL {
+  return sql`${messages.created_at} >= ${sql.param(since, messages.created_at)}
+    AND NOT EXISTS (SELECT 1 FROM messages step
+      WHERE step.org_id = ${messages.org_id}
+        AND step.created_at >= ${sql.param(since, messages.created_at)}
+        AND step.created_at = ${messages.created_at}
+        AND step.id = ${messages.id}
+        AND step.metadata->'hidden' = 'true'::jsonb)`;
+}
+
 type PlanOrigin = { sourceMessageId?: string; originTaskId?: string; createdVia?: 'api' };
 
 /**
@@ -1140,8 +1152,7 @@ async function executeToolCallFor(
               eq(messages.org_id, orgId),
               readableSpaceSql(_userId, messages.space_id, messages.org_id),
               eq(messages.is_deleted, false),
-              isNotHiddenMessageSql(messages.metadata),
-              gte(messages.created_at, since),
+              visibleActivitySince(since),
             ),
           );
         stats.messages_sent = Number(row?.count ?? 0);
@@ -1156,8 +1167,7 @@ async function executeToolCallFor(
               eq(messages.org_id, orgId),
               readableSpaceSql(_userId, messages.space_id, messages.org_id),
               eq(messages.is_deleted, false),
-              isNotHiddenMessageSql(messages.metadata),
-              gte(messages.created_at, since),
+              visibleActivitySince(since),
             ),
           );
         stats.active_users = Number(row?.count ?? 0);
@@ -1645,8 +1655,7 @@ async function executeToolCallFor(
             eq(messages.org_id, orgId),
             readableSpaceSql(_userId, messages.space_id, messages.org_id),
             eq(messages.is_deleted, false),
-            isNotHiddenMessageSql(messages.metadata),
-            gte(messages.created_at, since),
+            visibleActivitySince(since),
           ),
         )
         .groupBy(spaces.name);
@@ -2109,8 +2118,7 @@ async function executeToolCallFor(
           sql`${messages.user_id} = any(${memberIds})`,
           readableSpaceSql(_userId, messages.space_id, messages.org_id),
           eq(messages.is_deleted, false),
-          isNotHiddenMessageSql(messages.metadata),
-          gte(messages.created_at, oneWeekAgo),
+          visibleActivitySince(oneWeekAgo),
         ))
         .groupBy(messages.user_id);
       const messagesByMember = new Map(messageRows.map((row) => [row.userId, row.count]));

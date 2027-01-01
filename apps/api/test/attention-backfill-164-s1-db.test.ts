@@ -18,7 +18,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 const url = safeTestDatabaseUrl();
 const unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
 const orgId = randomUUID();
-const users = { fresh: randomUUID(), legacy: randomUUID(), window: randomUUID() };
+const users = { fresh: randomUUID(), legacy: randomUUID(), window: randomUUID(), retry: randomUUID() };
 const projectId = randomUUID();
 const taskId = randomUUID();
 const assignedTaskId = randomUUID();
@@ -45,6 +45,10 @@ async function seedNotifications(userId: string, base: number) {
     // Already projected before the back-fill runs (see below).
     { type: 'task_assigned', title: 'Assigned to you', body: 'please', link: null, metadata: { task_id: assignedTaskId } },
     ...Array.from({ length: FILLERS }, (_, i) => ({ type: 'system', title: `System ${i}`, body: `filler ${i}`, link: null, metadata: {} })),
+    // Two updates to the linked task must keep the single-row order and version.
+    ...['First update', 'Second update'].map((title) => ({
+      type: 'task_updated', title, body: null, link: null, metadata: { task_id: taskId },
+    })),
   ];
   const ids: string[] = [];
   for (const [i, row] of rows.entries()) {
@@ -144,7 +148,8 @@ test('S1: the back-fill projects exactly what the per-row loop did (projected, u
   assert.equal(fresh.length, FILLERS + 4);
   assert.deepEqual(fresh, legacy);
 
-  const linked = fresh.find((row: { title: string }) => row.title === 'Task moved');
+  const linked = fresh.find((row: { title: string }) => row.title === 'Second update');
+  assert.equal(linked.event_count, 3);
   assert.equal(linked.source_id, taskId, 'the ABC-12 link resolves to the task');
   assert.equal(linked.dedupe_key, `task-update:${taskId}`);
   const mention = fresh.find((row: { title: string }) => row.title === 'Mentioned you');
@@ -155,18 +160,43 @@ test('S1: the back-fill projects exactly what the per-row loop did (projected, u
   assert.equal(assigned.version, legacy.find((row: { title: string }) => row.title === 'Assigned to you').version);
 });
 
+test('a deadlock while recording a batch retries the rolled-back projection once', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const userId = users.retry;
+  await q(`INSERT INTO notifications(id,org_id,user_id,type,title)
+    SELECT gen_random_uuid()::text,$1,$2,'system','Notice ' || n FROM generate_series(1,2) n`, [orgId, userId]);
+  const proto = pg.Client.prototype as unknown as { query: (...args: unknown[]) => unknown };
+  const original = proto.query;
+  let attempts = 0;
+  proto.query = function (this: unknown, ...args: unknown[]) {
+    const first = args[0] as string | { text: string };
+    const text = typeof first === 'string' ? first : first.text;
+    if (this !== client && /insert into "attention_events"/i.test(text) && ++attempts === 1) {
+      throw Object.assign(new Error('deadlock'), { code: '40P01' });
+    }
+    return original.apply(this, args);
+  };
+  try {
+    await attention.ensureAttentionBackfillForUser({ orgId, userId, role: 'member' });
+  } finally {
+    proto.query = original;
+  }
+  assert.equal(attempts, 2);
+  assert.deepEqual((await items(userId)).map(row => row.event_count), [1, 1]);
+});
+
 test('S1: a repeat back-fill sends at most 6 queries and changes nothing, seen and resolved items included', async (t) => {
   if (unavailable) return t.skip(unavailable);
   // The previous test projected everything for this user; finish two items.
   await q(`UPDATE attention_items SET state='open_seen', seen_at=now() WHERE org_id=$1 AND user_id=$2 AND title='New message'`, [orgId, users.fresh]);
-  await q(`UPDATE attention_items SET state='resolved', resolved_at=now(), resolution='done' WHERE org_id=$1 AND user_id=$2 AND title='Task moved'`, [orgId, users.fresh]);
+  await q(`UPDATE attention_items SET state='resolved', resolved_at=now(), resolution='done' WHERE org_id=$1 AND user_id=$2 AND title='Second update'`, [orgId, users.fresh]);
   const before = await items(users.fresh);
   const queries = await countQueries(() => attention.ensureAttentionBackfillForUser({ orgId, userId: users.fresh, role: 'member' }));
   assert.ok(queries <= 6, `a repeat back-fill sent ${queries} queries`);
   assert.deepEqual(await items(users.fresh), before, 'nothing changed: no state, version or count moved');
   const states = Object.fromEntries((await items(users.fresh)).map((row) => [row.title, row.state]));
   assert.equal(states['New message'], 'open_seen');
-  assert.equal(states['Task moved'], 'resolved');
+  assert.equal(states['Second update'], 'resolved');
 });
 
 test('S1: a notification older than the 250 newest is not projected, so a finished item it shares a key with never reopens', async (t) => {
@@ -188,7 +218,8 @@ test('S1: a notification older than the 250 newest is not projected, so a finish
     SELECT gen_random_uuid()::text, $1, $2, 'system', 'Newer ' || g, 'newer', '{}'::jsonb, false, $3::timestamp + (g || ' seconds')::interval
     FROM generate_series(1, 250) g`, [orgId, users.window, new Date(base - 200_000).toISOString()]);
 
-  await attention.ensureAttentionBackfillForUser({ orgId, userId: users.window, role: 'member' });
+  const queries = await countQueries(() => attention.ensureAttentionBackfillForUser({ orgId, userId: users.window, role: 'member' }));
+  assert.ok(queries <= 25, `projecting a full window of distinct notices sent ${queries} queries`);
 
   const finished = (await q(`SELECT state,title,resolved_at FROM attention_items WHERE org_id=$1 AND user_id=$2 AND dedupe_key=$3`,
     [orgId, users.window, `task-assigned:${windowTaskId}`])).rows;
