@@ -169,7 +169,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       const [parent] = await db
         .select({ id: messages.id, space_id: messages.space_id, user_id: messages.user_id, metadata: messages.metadata })
         .from(messages)
-        .where(and(eq(messages.id, args.parent_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
+        .where(and(eq(messages.id, args.parent_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata)))
         .limit(1);
       if (!parent || parent.space_id !== spaceId) return errorResult('message_post: parent message not found in target space');
       parentId = await threadRootId(parent.id, ctx.org_id);
@@ -260,7 +260,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       const [parent] = await db
         .select({ id: messages.id, space_id: messages.space_id, user_id: messages.user_id, metadata: messages.metadata })
         .from(messages)
-        .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
+        .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata)))
         .limit(1);
       if (!parent || !(await userCanSeeSpace(ctx, parent.space_id))) return errorResult('send_message: thread not found or not visible to user');
       if (!(await userIsSpaceMember(ctx, parent.space_id))) return errorResult('send_message: user is not a member of the thread space');
