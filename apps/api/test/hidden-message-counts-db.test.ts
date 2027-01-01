@@ -235,6 +235,7 @@ test('sidebar, dashboard, inbox, and thread counts leave out hidden messages and
   await client.query("UPDATE messages SET metadata = NULL, content = 'Earlier reply' WHERE org_id = $1 AND id = $2", [org, `cr2-${run}`]);
   await notify();
   assert.deepEqual((await client.query('SELECT user_id FROM notifications WHERE org_id = $1', [org])).rows, [{ user_id: alice }]);
+  await client.query('DELETE FROM notifications WHERE org_id = $1', [org]);
 });
 
 test('the unread count of a room with 4,000 messages reads what is new, not what was read', { skip }, async (t) => {
