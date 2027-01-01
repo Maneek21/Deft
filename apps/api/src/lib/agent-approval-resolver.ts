@@ -128,6 +128,7 @@ import {
 } from './module-record-bulk-create.js';
 import { ACTION_TOOLS } from './agent-tools.js';
 import { WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
+import { emitDocumentUpdated } from './document-access-events.js';
 import {
   DOCUMENT_EDIT_ACTION,
   NOT_REQUESTER_MESSAGE,
@@ -2332,6 +2333,7 @@ async function rejectActionOnce(
       })()
     : null;
   await reviewerRecheckPoint('before_decision', actionId);
+  let rejectedDocumentId: string | null = null;
   const updated = await db.transaction(async (tx) => {
     const [claimed] = await tx
       .update(agentActions)
@@ -2359,7 +2361,7 @@ async function rejectActionOnce(
       reason: rejectionReason,
     }, tx);
     // A document edit suggestion is rejected with its action, in this commit.
-    if (row.action === DOCUMENT_EDIT_ACTION) await syncSuggestionWithAction(tx, row.id, 'rejected');
+    if (row.action === DOCUMENT_EDIT_ACTION) rejectedDocumentId = await syncSuggestionWithAction(tx, row.id, 'rejected');
     return claimed;
   });
 
@@ -2394,6 +2396,8 @@ async function rejectActionOnce(
       message: NOT_WAITING_APPROVAL_MESSAGE,
     };
   }
+
+  if (rejectedDocumentId) await emitDocumentUpdated(row.org_id, [rejectedDocumentId]);
 
   // Receipts and Attention are post-commit and independently idempotent. A
   // retry of a terminal module row repairs either artifact after a crash.
