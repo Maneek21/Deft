@@ -1109,3 +1109,295 @@ test('old plain tool row stays off and untouched when mcp__odd__tool settings ch
   assert.equal(prefixedRow.is_disabled, false);
   assert.equal(prefixedRow.trust_tier_override, 'quick');
 });
+
+test('enabled_tools allowlist agrees with switch writes, approval-only updates, discovery, and execution', async (t) => {
+  const connId = `allowlist-conn-${process.pid}`;
+  const employeeId = `allowlist-employee-${process.pid}`;
+  const slug = `allow-${process.pid}`;
+  const own = `mcp__${slug}__tool`;
+  await db.insert(mcpConnections).values({
+    id: connId,
+    org_id: ORG_ID,
+    name: 'Allowlist Provider',
+    slug,
+    server_url: 'https://allowlist.example.test/mcp',
+    transport: 'streamable-http',
+    auth_type: 'none',
+    is_active: true,
+    default_trust_tier: 'full',
+    enabled_tools: ['read_only'],
+    created_by: USER_ID,
+  });
+  await db.insert(agentEmployees).values({
+    id: employeeId,
+    org_id: ORG_ID,
+    user_id: USER_ID,
+    name: 'Allowlist Tester',
+    slug: `allowlist-tester-${process.pid}`,
+    role: 'custom',
+    system_prompt: 'Test employee',
+    mcp_connection_ids: [connId],
+    disabled_tools: [],
+    trust_level: 'standard',
+    is_active: true,
+    is_deleted: false,
+    created_by: USER_ID,
+  }).onConflictDoNothing();
+
+  const originalConnect = mcpClientManager.connect;
+  mcpClientManager.connect = (async () => ({
+    listTools: async () => ({
+      tools: [
+        { name: 'read_only', description: 'Read only', inputSchema: { type: 'object', properties: {} } },
+        { name: own, description: 'Prefixed sibling', inputSchema: { type: 'object', properties: {} } },
+        { name: 'tool', description: 'Plain sibling', inputSchema: { type: 'object', properties: {} } },
+        { name: 'extra', description: 'Extra tool', inputSchema: { type: 'object', properties: {} } },
+      ],
+    }),
+    close: async () => {},
+  })) as unknown as typeof mcpClientManager.connect;
+
+  await mcpClientManager.disconnect(connId);
+  t.after(async () => {
+    mcpClientManager.connect = originalConnect;
+    await mcpClientManager.disconnect(connId);
+    await db.delete(agentEmployees).where(and(
+      eq(agentEmployees.org_id, ORG_ID),
+      eq(agentEmployees.id, employeeId),
+    ));
+    await db.delete(mcpConnections).where(and(
+      eq(mcpConnections.org_id, ORG_ID),
+      eq(mcpConnections.id, connId),
+    ));
+  });
+
+  assert.equal((await app.request(`/api/mcp-connections/${connId}/refresh-tools`, { method: 'POST' })).status, 200);
+
+  // Only the allowlisted tool starts enabled in discovery and execution
+  assert.deepEqual((await getMCPToolsForAgent(ORG_ID, employeeId)).map((tool) => tool.originalName), ['read_only']);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'read_only', employeeId)).connection?.id, connId);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, own, employeeId)).reason, 'operation_unavailable');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'tool', employeeId)).reason, 'operation_unavailable');
+
+  // Approval-only update on an excluded tool must not switch it or its sibling on
+  const tierOnlyRes = await jsonRequest(`/api/mcp-connections/${connId}/tools/${own}`, 'PUT', {
+    name_is_original: true,
+    trust_tier_override: 'quick',
+  });
+  assert.equal(tierOnlyRes.status, 201);
+  const afterTierDetail = await (await app.request(`/api/mcp-connections/${connId}`, { method: 'GET' })).json() as {
+    enabled_tools: string[] | null;
+    tool_overrides: Array<{ tool_name: string; is_disabled: boolean; trust_tier_override: string | null }>;
+  };
+  assert.deepEqual(afterTierDetail.enabled_tools, ['read_only']);
+  assert.deepEqual((await getMCPToolsForAgent(ORG_ID, employeeId)).map((tool) => tool.originalName), ['read_only']);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, own, employeeId)).reason, 'operation_unavailable');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'tool', employeeId)).reason, 'operation_unavailable');
+
+  // Unrelated connection update must not switch excluded tools on
+  assert.equal((await jsonRequest(`/api/mcp-connections/${connId}`, 'PUT', { name: 'Allowlist Renamed' })).status, 200);
+  assert.deepEqual((await getMCPToolsForAgent(ORG_ID, employeeId)).map((tool) => tool.originalName), ['read_only']);
+
+  // Explicitly enabling mcp__<slug>__tool adds its unambiguous stored form to enabled_tools without enabling plain tool
+  const enableOwnRes = await jsonRequest(`/api/mcp-connections/${connId}/tools/${own}`, 'PUT', {
+    name_is_original: true,
+    is_disabled: false,
+  });
+  assert.equal(enableOwnRes.status, 200);
+  const afterEnableDetail = await (await app.request(`/api/mcp-connections/${connId}`, { method: 'GET' })).json() as {
+    enabled_tools: string[] | null;
+    tool_overrides: Array<{ tool_name: string; is_disabled: boolean; trust_tier_override: string | null }>;
+  };
+  assert.deepEqual(afterEnableDetail.enabled_tools, ['read_only', `mcp__${slug}__${own}`]);
+  const offeredAfterEnable = await getMCPToolsForAgent(ORG_ID, employeeId);
+  assert.deepEqual(offeredAfterEnable.map((tool) => tool.originalName).sort(), [own, 'read_only'].sort());
+  assert.equal(offeredAfterEnable.find((tool) => tool.originalName === own)?.approvalTier, 'quick-approve');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, own, employeeId)).connection?.id, connId);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'tool', employeeId)).reason, 'operation_unavailable');
+
+  // Switching off an allowlisted tool disables it and keeps it off across unrelated connection updates
+  assert.equal((await jsonRequest(`/api/mcp-connections/${connId}/tools/read_only`, 'PUT', {
+    name_is_original: true,
+    is_disabled: true,
+  })).status, 201);
+  assert.equal((await jsonRequest(`/api/mcp-connections/${connId}`, 'PUT', { default_trust_tier: 'auto' })).status, 200);
+  assert.deepEqual((await getMCPToolsForAgent(ORG_ID, employeeId)).map((tool) => tool.originalName), [own]);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'read_only', employeeId)).reason, 'operation_unavailable');
+
+  // Concurrent explicit enables on an allowlist connection preserve both additions
+  const [enableToolRes, enableExtraRes] = await Promise.all([
+    jsonRequest(`/api/mcp-connections/${connId}/tools/tool`, 'PUT', { name_is_original: true, is_disabled: false }),
+    jsonRequest(`/api/mcp-connections/${connId}/tools/extra`, 'PUT', { name_is_original: true, is_disabled: false }),
+  ]);
+  assert.equal(enableToolRes.status, 201);
+  assert.equal(enableExtraRes.status, 201);
+  const offeredAfterConcurrent = await getMCPToolsForAgent(ORG_ID, employeeId);
+  assert.deepEqual(offeredAfterConcurrent.map((tool) => tool.originalName).sort(), ['extra', own, 'tool'].sort());
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'tool', employeeId)).connection?.id, connId);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'extra', employeeId)).connection?.id, connId);
+});
+
+test('older unmarked prefixed writes refuse when cache is empty or stale instead of changing the other tool', async (t) => {
+  const connId = `stale-cache-conn-${process.pid}`;
+  const employeeId = `stale-cache-employee-${process.pid}`;
+  const slug = `stale-${process.pid}`;
+  const own = `mcp__${slug}__tool`;
+  await db.insert(mcpConnections).values({
+    id: connId,
+    org_id: ORG_ID,
+    name: 'Stale Cache Provider',
+    slug,
+    server_url: 'https://stale-cache.example.test/mcp',
+    transport: 'streamable-http',
+    auth_type: 'none',
+    is_active: true,
+    default_trust_tier: 'full',
+    created_by: USER_ID,
+  });
+  await db.insert(agentEmployees).values({
+    id: employeeId,
+    org_id: ORG_ID,
+    user_id: USER_ID,
+    name: 'Stale Cache Tester',
+    slug: `stale-cache-tester-${process.pid}`,
+    role: 'custom',
+    system_prompt: 'Test employee',
+    mcp_connection_ids: [connId],
+    disabled_tools: [],
+    trust_level: 'standard',
+    is_active: true,
+    is_deleted: false,
+    created_by: USER_ID,
+  }).onConflictDoNothing();
+
+  t.after(async () => {
+    await mcpClientManager.disconnect(connId);
+    await db.delete(agentEmployees).where(and(
+      eq(agentEmployees.org_id, ORG_ID),
+      eq(agentEmployees.id, employeeId),
+    ));
+    await db.delete(mcpConnections).where(and(
+      eq(mcpConnections.org_id, ORG_ID),
+      eq(mcpConnections.id, connId),
+    ));
+  });
+
+  // Disable plain tool while cache is empty
+  assert.equal((await jsonRequest(`/api/mcp-connections/${connId}/tools/tool`, 'PUT', { is_disabled: true })).status, 201);
+
+  // Empty cache (null and []): unmarked prefixed write must refuse instead of enabling plain tool
+  for (const cache of [null, []]) {
+    await db.update(mcpConnections).set({ tools_cache: cache }).where(eq(mcpConnections.id, connId));
+    const res = await jsonRequest(`/api/mcp-connections/${connId}/tools/${own}`, 'PUT', { is_disabled: false });
+    assert.equal(res.status, 409);
+    assert.equal((await res.json() as { code: string }).code, 'AMBIGUOUS_TOOL_NAME');
+    assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'tool', employeeId)).reason, 'operation_unavailable');
+  }
+
+  // Stale cache that does not list plain tool: unmarked prefixed write must refuse
+  await db.update(mcpConnections)
+    .set({ tools_cache: [{ name: `mcp__${slug}__other`, originalName: 'other' }] as any })
+    .where(eq(mcpConnections.id, connId));
+  const missingToolRes = await jsonRequest(`/api/mcp-connections/${connId}/tools/${own}`, 'PUT', { is_disabled: false });
+  assert.equal(missingToolRes.status, 409);
+  assert.equal((await missingToolRes.json() as { code: string }).code, 'AMBIGUOUS_TOOL_NAME');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'tool', employeeId)).reason, 'operation_unavailable');
+
+  // A stale list can know only the plain sibling. An old request must not
+  // enable it or alter its approval, even when both fields are sent together.
+  await db.update(mcpConnections)
+    .set({ tools_cache: [{ name: own, originalName: 'tool' }] as any })
+    .where(eq(mcpConnections.id, connId));
+  for (const update of [
+    { is_disabled: false }, { trust_tier_override: 'auto' },
+    { is_disabled: true, trust_tier_override: 'auto' },
+  ]) {
+    const refused = await jsonRequest(`/api/mcp-connections/${connId}/tools/${own}`, 'PUT', update);
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await refused.json(), {
+      code: 'AMBIGUOUS_TOOL_NAME', error: 'Refresh the list of tools and choose again.',
+    });
+  }
+  const unchanged = await db.select({
+    name: mcpToolOverrides.tool_name, off: mcpToolOverrides.is_disabled, tier: mcpToolOverrides.trust_tier_override,
+  }).from(mcpToolOverrides).where(eq(mcpToolOverrides.mcp_connection_id, connId));
+  assert.deepEqual(unchanged, [{ name: 'tool', off: true, tier: null }]);
+
+  // Stale cache listing only plain tool while an override already exists for own: must refuse
+  assert.equal((await jsonRequest(`/api/mcp-connections/${connId}/tools/${own}`, 'PUT', {
+    name_is_original: true,
+    is_disabled: true,
+  })).status, 201);
+  await db.update(mcpConnections)
+    .set({ tools_cache: [{ name: own, originalName: 'tool' }] as any })
+    .where(eq(mcpConnections.id, connId));
+  const staleWithOverrideRes = await jsonRequest(`/api/mcp-connections/${connId}/tools/${own}`, 'PUT', { is_disabled: false });
+  assert.equal(staleWithOverrideRes.status, 409);
+  assert.equal((await staleWithOverrideRes.json() as { code: string }).code, 'AMBIGUOUS_TOOL_NAME');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'tool', employeeId)).reason, 'operation_unavailable');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, own, employeeId)).reason, 'operation_unavailable');
+
+  // Stale cache listing only plain tool while enabled_tools already names own: must refuse
+  await db.delete(mcpToolOverrides).where(and(
+    eq(mcpToolOverrides.org_id, ORG_ID),
+    eq(mcpToolOverrides.mcp_connection_id, connId),
+    eq(mcpToolOverrides.tool_name, `mcp__${slug}__${own}`),
+  ));
+  await db.update(mcpConnections)
+    .set({ enabled_tools: [`mcp__${slug}__${own}`] })
+    .where(eq(mcpConnections.id, connId));
+  const staleWithAllowlistRes = await jsonRequest(`/api/mcp-connections/${connId}/tools/${own}`, 'PUT', { is_disabled: false });
+  assert.equal(staleWithAllowlistRes.status, 409);
+  assert.equal((await staleWithAllowlistRes.json() as { code: string }).code, 'AMBIGUOUS_TOOL_NAME');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'tool', employeeId)).reason, 'operation_unavailable');
+
+  // Legacy cached tool without originalName still resolves unambiguously when no prefixed sibling exists
+  await db.update(mcpConnections)
+    .set({ enabled_tools: null, tools_cache: [{ name: `mcp__${slug}__legacy_only` }] as any })
+    .where(eq(mcpConnections.id, connId));
+  const legacyRes = await jsonRequest(`/api/mcp-connections/${connId}/tools/mcp__${slug}__legacy_only`, 'PUT', { is_disabled: true });
+  assert.equal(legacyRes.status, 201);
+  assert.equal((await legacyRes.json() as { tool_name: string }).tool_name, 'legacy_only');
+});
+
+test('whole connection saves require exact names for ambiguous lists and refuse the whole change', async (t) => {
+  const name = `List tools ${process.pid}`;
+  const slug = `list-tools-${process.pid}`;
+  const own = `mcp__${slug}__tool`;
+  const request = { name, server_url: 'https://list-tools.example.test/mcp' };
+  const list = ['other', own];
+  const expected = { code: 'AMBIGUOUS_TOOL_NAME', error: 'Refresh the list of tools and choose again.' };
+  const where = and(eq(mcpConnections.org_id, ORG_ID), eq(mcpConnections.slug, slug));
+  t.after(async () => { await db.delete(mcpConnections).where(where); });
+  const refused = await jsonRequest('/api/mcp-connections', 'POST', { ...request, enabled_tools: list });
+  assert.equal(refused.status, 409);
+  assert.deepEqual(await refused.json(), expected);
+  assert.equal((await db.select({ id: mcpConnections.id }).from(mcpConnections).where(where)).length, 0);
+
+  const create = await jsonRequest('/api/mcp-connections', 'POST', {
+    ...request, enabled_tools: list, enabled_tools_are_original: true,
+  });
+  assert.equal(create.status, 201);
+  const row = await create.json() as { id: string; enabled_tools: string[] };
+  const encoded = ['other', `mcp__${slug}__${own}`];
+  assert.deepEqual(row.enabled_tools, encoded);
+  const path = `/api/mcp-connections/${row.id}`;
+  const change = await jsonRequest(path, 'PUT', {
+    name: 'Unwanted rename', default_trust_tier: 'auto', is_active: false, enabled_tools: [own],
+  });
+  assert.equal(change.status, 409);
+  assert.deepEqual(await change.json(), expected);
+  const read = await db.select({
+    name: mcpConnections.name, tier: mcpConnections.default_trust_tier,
+    active: mcpConnections.is_active, list: mcpConnections.enabled_tools,
+  }).from(mcpConnections).where(where);
+  assert.deepEqual(read, [{ name, tier: 'full', active: true, list: encoded }]);
+  for (const plain of [['other', 'tool'], [], null]) {
+    const saved = await jsonRequest(path, 'PUT', { enabled_tools: plain });
+    assert.equal(saved.status, 200);
+    assert.deepEqual((await saved.json() as { enabled_tools: unknown }).enabled_tools, plain);
+  }
+  const exact = await jsonRequest(path, 'PUT', { enabled_tools: [own], enabled_tools_are_original: true });
+  assert.equal(exact.status, 200);
+  assert.deepEqual((await exact.json() as { enabled_tools: string[] }).enabled_tools, encoded.slice(1));
+});

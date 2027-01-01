@@ -7,7 +7,7 @@ import { appActionBindings, mcpConnections, mcpToolOverrides } from '@deft/db/sc
 import { mcpClientManager, type MCPToolOverride } from '@deft/mcp';
 import { capabilityService } from '../lib/capability-service.js';
 import { canonicalMcpToolName, mergeMcpToolOverrides } from '../lib/mcp-tools.js';
-import { storedMcpToolName } from '../lib/mcp-tool-identity.js';
+import { isMcpToolEnabled, storedMcpToolName } from '../lib/mcp-tool-identity.js';
 import {
   mcpAuthTypeSchema,
   mcpCredentialInputSchema,
@@ -94,6 +94,24 @@ function collapseOverrideRows(rows: readonly McpToolOverrideRow[]): McpToolOverr
   });
 }
 
+const ambiguousName = {
+  error: 'Refresh the list of tools and choose again.',
+  code: 'AMBIGUOUS_TOOL_NAME',
+};
+
+const toolListFields = {
+  enabled_tools: z.array(z.string()).nullable().optional(),
+  enabled_tools_are_original: z.boolean().optional(),
+};
+
+// A list has no cache to disambiguate names against when a connection is first
+// created. Apply the same rule on edit, before writing any connection fields.
+function toolListForSave(slug: string, names: string[] | null | undefined, originals: boolean | undefined) {
+  if (names == null) return names;
+  if (originals) return names.map((name) => storedMcpToolName(slug, name));
+  return names.some((name) => canonicalMcpToolName(name) !== name) ? 'ambiguous' : names;
+}
+
 const createSchema = z.object({
   name: nonBlankNameSchema,
   transport: z.enum(['stdio', 'sse', 'streamable-http']).default('streamable-http'),
@@ -103,7 +121,7 @@ const createSchema = z.object({
   auth_type: mcpAuthTypeSchema.default('none'),
   credential: mcpCredentialInputSchema.optional(),
   default_trust_tier: z.enum(['auto', 'quick', 'full']).optional(),
-  enabled_tools: z.array(z.string()).nullable().optional(),
+  ...toolListFields,
 }).strict();
 
 const updateSchema = z.object({
@@ -116,7 +134,7 @@ const updateSchema = z.object({
   credential: mcpCredentialInputSchema.optional(),
   is_active: z.boolean().optional(),
   default_trust_tier: z.enum(['auto', 'quick', 'full']).optional(),
-  enabled_tools: z.array(z.string()).nullable().optional(),
+  ...toolListFields,
 }).strict();
 
 const toolOverrideSchema = z.object({
@@ -183,6 +201,8 @@ mcpConnectionRoutes.post('/', async (c) => {
 
   const data = parsed.data;
   const slug = connectionSlug(data.name);
+  const enabled = toolListForSave(slug, data.enabled_tools, data.enabled_tools_are_original);
+  if (enabled === 'ambiguous') return c.json(ambiguousName, 409);
 
   if (data.auth_type === 'api_key' && !data.credential) {
     return c.json({ error: 'API key authentication requires a credential', code: 'VALIDATION_ERROR' }, 400);
@@ -226,7 +246,7 @@ mcpConnectionRoutes.post('/', async (c) => {
         auth_type: data.auth_type,
         auth_config_encrypted: data.credential ? storeMcpCredential(data.credential) : null,
         default_trust_tier: data.default_trust_tier ?? 'full',
-        enabled_tools: data.enabled_tools ?? null,
+        enabled_tools: enabled ?? null,
         created_by: user.id,
       })
       .returning();
@@ -267,6 +287,11 @@ mcpConnectionRoutes.put('/:id', async (c) => {
   }
 
   const data = parsed.data;
+  if (data.enabled_tools_are_original !== undefined && data.enabled_tools === undefined) {
+    return c.json({ error: 'Provide the list of tools.', code: 'VALIDATION_ERROR' }, 400);
+  }
+  const enabled = toolListForSave(existing.slug, data.enabled_tools, data.enabled_tools_are_original);
+  if (enabled === 'ambiguous') return c.json(ambiguousName, 409);
   const nextAuthType = data.auth_type ?? existing.auth_type;
 
   if (data.credential && nextAuthType !== 'api_key') {
@@ -311,7 +336,7 @@ mcpConnectionRoutes.put('/:id', async (c) => {
   }
   if (data.is_active !== undefined) updateData.is_active = data.is_active;
   if (data.default_trust_tier !== undefined) updateData.default_trust_tier = data.default_trust_tier;
-  if (data.enabled_tools !== undefined) updateData.enabled_tools = data.enabled_tools;
+  if (enabled !== undefined) updateData.enabled_tools = enabled;
 
   const [updated] = await db
     .update(mcpConnections)
@@ -504,10 +529,26 @@ mcpConnectionRoutes.post('/:id/refresh-tools', async (c) => {
   }
 });
 
-/** Whether the connection offers a tool under exactly this name of its own. */
-function offersToolNamed(toolsCache: unknown, name: string): boolean {
+function cachedToolOriginalName(entry: unknown, connectionSlug: string): string | null {
+  if (!entry || typeof entry !== 'object') return null;
+  const record = entry as { originalName?: unknown; name?: unknown };
+  if (typeof record.originalName === 'string' && record.originalName.trim().length > 0) {
+    return record.originalName;
+  }
+  if (typeof record.name === 'string' && record.name.trim().length > 0) {
+    if (!record.name.startsWith('mcp__')) return record.name;
+    const ownPrefix = `mcp__${connectionSlug}__`;
+    if (record.name.startsWith(ownPrefix) && record.name.slice(ownPrefix.length).trim().length > 0) {
+      return record.name.slice(ownPrefix.length);
+    }
+  }
+  return null;
+}
+
+/** Whether the connection's cached tool list offers a tool under this exact original name. */
+function offersToolNamed(toolsCache: unknown, connectionSlug: string, name: string): boolean {
   return Array.isArray(toolsCache)
-    && toolsCache.some((entry) => (entry as { originalName?: unknown } | null)?.originalName === name);
+    && toolsCache.some((entry) => cachedToolOriginalName(entry, connectionSlug) === name);
 }
 
 // PUT /:id/tools/:toolName — Create or update tool override
@@ -545,6 +586,7 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
         id: mcpConnections.id,
         slug: mcpConnections.slug,
         tools_cache: mcpConnections.tools_cache,
+        enabled_tools: mcpConnections.enabled_tools,
       })
       .from(mcpConnections)
       .where(and(eq(mcpConnections.id, connectionId), eq(mcpConnections.org_id, user.org_id)))
@@ -553,14 +595,10 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
 
     if (!connection) return null;
 
-    // A full name that is also a tool's own name could mean either: change neither.
-    if (toolName !== requestedToolName && offersToolNamed(connection.tools_cache, requestedToolName)) {
-      return { ambiguous: true as const };
-    }
-    const storedToolName = storedMcpToolName(connection.slug, toolName);
-
     // Read all rows so historical legacy-prefixed duplicates are merged with
-    // the stricter policy before applying the sent field and collapsing to one.
+    // the stricter policy before applying the sent field and collapsing to one,
+    // and so unmarked prefixed writes cannot silently retarget another tool
+    // when tools_cache is empty or stale.
     const overrideRows = await tx
       .select()
       .from(mcpToolOverrides)
@@ -568,7 +606,39 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
         eq(mcpToolOverrides.org_id, user.org_id),
         eq(mcpToolOverrides.mcp_connection_id, connectionId),
       ));
+
+    // Without name_is_original, only resolve a prefixed name as a legacy full
+    // name when tools_cache confirms the canonical tool and nothing identifies
+    // the unstripped name itself as an original tool name.
+    if (!data.name_is_original && toolName !== requestedToolName) {
+      const requestedIsKnownOriginal =
+        offersToolNamed(connection.tools_cache, connection.slug, requestedToolName)
+        || overrideRows.some((row) => canonicalMcpToolName(row.tool_name) === requestedToolName)
+        || (connection.enabled_tools ?? []).some((entry) => canonicalMcpToolName(entry) === requestedToolName);
+      const canonicalConfirmedInCache = offersToolNamed(connection.tools_cache, connection.slug, toolName);
+      // A stale cache may still list just the plain sibling. For an old
+      // caller, keep disable-only writes and the already stored, fully
+      // qualified form of a prefixed tool confirmed by the server.
+      const disableOnly = data.is_disabled === true && !hasTrustTier;
+      const knownWrappedTool = toolName.startsWith('mcp__')
+        && storedMcpToolName(connection.slug, toolName) === requestedToolName
+        && overrideRows.some((row) => row.tool_name === requestedToolName)
+        && Array.isArray(connection.tools_cache)
+        && connection.tools_cache.some((entry) => entry?.name === requestedToolName && entry?.originalName === toolName);
+      if (requestedIsKnownOriginal || !canonicalConfirmedInCache || (!disableOnly && !knownWrappedTool)) {
+        return { ambiguous: true as const };
+      }
+    }
+
+    const storedToolName = storedMcpToolName(connection.slug, toolName);
+    const shouldAllowInList =
+      hasIsDisabled
+      && data.is_disabled === false
+      && connection.enabled_tools !== null
+      && !isMcpToolEnabled(connection.enabled_tools, connection.slug, toolName);
+
     const matchingRows = overrideRows.filter((row) => canonicalMcpToolName(row.tool_name) === toolName);
+    let outcome: { created: boolean; row: McpToolOverrideRow | undefined };
 
     if (matchingRows.length > 0) {
       const merged = mergeOverrideRows(toolName, matchingRows);
@@ -600,27 +670,36 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
           eq(mcpToolOverrides.mcp_connection_id, connectionId),
         ))
         .returning();
-      return { created: false as const, row: row ? { ...row, tool_name: toolName } : row };
+      outcome = { created: false, row: row ? { ...row, tool_name: toolName } : row };
+    } else {
+      const [created] = await tx
+        .insert(mcpToolOverrides)
+        .values({
+          org_id: user.org_id,
+          mcp_connection_id: connectionId,
+          tool_name: storedToolName,
+          trust_tier_override: hasTrustTier ? (data.trust_tier_override ?? null) : null,
+          is_disabled: hasIsDisabled ? data.is_disabled! : false,
+        })
+        .returning();
+      outcome = { created: true, row: created ? { ...created, tool_name: toolName } : created };
     }
 
-    const [created] = await tx
-      .insert(mcpToolOverrides)
-      .values({
-        org_id: user.org_id,
-        mcp_connection_id: connectionId,
-        tool_name: storedToolName,
-        trust_tier_override: hasTrustTier ? (data.trust_tier_override ?? null) : null,
-        is_disabled: hasIsDisabled ? data.is_disabled! : false,
-      })
-      .returning();
-    return { created: true as const, row: created ? { ...created, tool_name: toolName } : created };
+    if (shouldAllowInList && connection.enabled_tools !== null) {
+      await tx
+        .update(mcpConnections)
+        .set({ enabled_tools: [...connection.enabled_tools, storedToolName] })
+        .where(and(eq(mcpConnections.id, connectionId), eq(mcpConnections.org_id, user.org_id)));
+    }
+
+    return outcome;
   });
 
   if (!result) {
     return c.json({ error: 'Connection not found', code: 'NOT_FOUND' }, 404);
   }
   if ('ambiguous' in result) {
-    return c.json({ error: 'This name fits two tools. Reload the page and try again.', code: 'AMBIGUOUS_TOOL_NAME' }, 409);
+    return c.json(ambiguousName, 409);
   }
 
   await mcpClientManager.disconnect(connectionId);
