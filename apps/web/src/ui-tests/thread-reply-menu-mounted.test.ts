@@ -1576,3 +1576,87 @@ test('forwarded code-only answer renders sanitized pre/code without stripping', 
     await withTimeout(close(), 5_000, 'close thread context');
   }
 });
+
+test('room and thread message menus jump by typed letters while preserving arrows, Tab, shortcuts, and IME', async () => {
+  const { page, errors, close } = await open();
+  const activeText = () => page.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
+  try {
+    // 1. Room message menu (space-chat.tsx).
+    const roomMsg = page.locator('[data-message-id="m2"]');
+    await roomMsg.hover();
+    await roomMsg.getByRole('button', { name: 'More message actions' }).click();
+    await menuOf(page).waitFor();
+    await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Edit');
+
+    await page.keyboard.press('f');
+    assert.equal(await activeText(), 'Forward', 'room menu jumps to Forward on "f"');
+
+    await page.waitForTimeout(600);
+    await page.keyboard.press('c');
+    assert.equal(await activeText(), 'Capture recent discussion', 'room menu searches forward from current item on "c"');
+    await page.keyboard.press('c');
+    assert.equal(await activeText(), 'Copy link', 'room menu wraps to Copy link on repeated "c"');
+
+    await page.waitForTimeout(600);
+    await page.keyboard.type('mar', { delay: 30 });
+    assert.equal(await activeText(), 'Mark unread', 'room menu matches multi-letter prefix');
+
+    // Arrows, Home, End still work and reset typeahead.
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await activeText(), 'Quote');
+    await page.keyboard.press('End');
+    assert.equal(await activeText(), 'Delete');
+    await page.keyboard.press('Home');
+    assert.equal(await activeText(), 'Edit');
+
+    // Modifier shortcuts, IME composition, and unmatched "?" are not intercepted.
+    await page.keyboard.press('Control+f');
+    await page.keyboard.press('Alt+f');
+    await page.keyboard.press('Meta+f');
+    const qPrevented = await page.evaluate(() => {
+      const ev = new KeyboardEvent('keydown', { key: '?', bubbles: true, cancelable: true });
+      document.activeElement?.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    });
+    assert.equal(qPrevented, false, 'unmatched "?" stays available for shortcuts');
+    await page.evaluate(() => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true, isComposing: true }),
+      );
+    });
+    assert.equal(await activeText(), 'Edit');
+
+    // Tab closes the menu and returns focus to its trigger.
+    await page.keyboard.press('Tab');
+    await menuOf(page).waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More message actions');
+
+    // 2. Thread reply menu (thread-panel.tsx).
+    await openMenu(page, 'r1');
+    await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'React');
+
+    await page.keyboard.press('s');
+    assert.equal(await activeText(), 'Save for later', 'thread menu jumps to Save for later on "s"');
+    await page.keyboard.press('s');
+    assert.equal(await activeText(), 'Save to Knowledge', 'thread menu cycles on repeated "s"');
+
+    // Space inside a running word matches multi-word item and keeps the menu open.
+    await page.waitForTimeout(600);
+    await page.keyboard.type('save f', { delay: 30 });
+    assert.equal(await activeText(), 'Save for later');
+    assert.equal(await menuOf(page).isVisible(), true);
+
+    await page.waitForTimeout(600);
+    await page.keyboard.type('rem', { delay: 30 });
+    assert.equal(await activeText(), 'Remind me');
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await activeText(), 'Save to Knowledge');
+
+    await page.keyboard.press('Tab');
+    await menuOf(page).waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More message actions');
+    assert.deepEqual(errors, []);
+  } finally {
+    await close();
+  }
+});

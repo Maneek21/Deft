@@ -1,12 +1,12 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
 import { FolderOpen, HardDrive, Lock, Plus, Star } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { driveLabel, drivesIndexSections, type DriveListItem } from '@/lib/drive-tree';
-import { fetchJson, WITHOUT_MANAGER_KEY } from '@/lib/drive-actions';
+import { consumeDriveDeleteLanding, fetchJson, WITHOUT_MANAGER_KEY } from '@/lib/drive-actions';
 import { DRIVES, ROLE_LABEL, type Role } from '@/lib/document-copy';
 import { PageHeader } from '@/components/page-header';
 import { EmptyState } from '@/components/empty-state';
@@ -184,13 +184,23 @@ export default function DrivePage() {
   // Owners and admins only: members and guests never request the list (design 3.1; the list itself is in Settings → Drives).
   const unmanaged = useSWR<{ drives: WithoutManager[] }>(canSeeUnmanaged ? WITHOUT_MANAGER_KEY : null, fetchJson);
   const [creating, setCreating] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!consumeDriveDeleteLanding('/drive')) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) return;
+    const heading = containerRef.current?.querySelector<HTMLElement>('h1');
+    if (!heading) return;
+    if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
+    heading.focus({ preventScroll: true });
+  }, []);
   const { yours, other } = drivesIndexSections(data?.drives ?? []);
   // Nothing shows for 0 or on error.
   const unmanagedList = canSeeUnmanaged && !unmanaged.error ? unmanaged.data?.drives : undefined;
   const unmanagedCount = Array.isArray(unmanagedList) ? unmanagedList.length : 0;
 
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div ref={containerRef} className="flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-[1120px] pt-4 md:px-4 md:pt-6">
         <PageHeader
           title={DRIVES}
