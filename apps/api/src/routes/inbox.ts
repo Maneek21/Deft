@@ -24,6 +24,7 @@ import { approvalReviewFacts, type ApprovalProposer, type ApprovalReviewFacts } 
 import { pendingApprovalSql } from '../lib/pending-approval-audience.js';
 import { isVoiceMessageText, VOICE_MESSAGE_PREVIEW } from '../lib/preview-cut.js';
 import { asStoredNotificationType, type AnyNotificationType, type NotificationType } from '../lib/notification-types.js';
+import { isValidTimestampCursor } from '../lib/timestamp-cursor.js';
 
 export const inboxRoutes = new Hono();
 
@@ -160,16 +161,6 @@ const INBOX_SOURCE_PREFIX: Record<InboxSource, string> = {
   approval: 'approval:',
 };
 
-function isValidInboxTimestamp(value: string): boolean {
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.\d{6}$/.exec(value);
-  if (!match) return false;
-  const [year, month, day, hour, minute, second] = match.slice(1).map(Number) as [number, number, number, number, number, number];
-  if (year === 0 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return false;
-  const check = new Date(0);
-  check.setUTCFullYear(year, month - 1, day);
-  return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day;
-}
-
 function parseInboxCursor(raw: string): InboxCursor | null {
   if (!raw.includes('|')) {
     const before = new Date(raw);
@@ -178,10 +169,10 @@ function parseInboxCursor(raw: string): InboxCursor | null {
   const parts = raw.split('|');
   if (parts.length !== 3) return null;
   const [at, source, id] = parts as [string, string, string];
-  if (!isValidInboxTimestamp(at)) return null;
+  if (!isValidTimestampCursor(at)) return null;
   if (source !== 'notification' && source !== 'dm' && source !== 'approval') return null;
   const prefix = INBOX_SOURCE_PREFIX[source];
-  if (!id.startsWith(prefix) || !/^[A-Za-z0-9_-]{1,128}$/.test(id.slice(prefix.length))) return null;
+  if (!id.startsWith(prefix) || !/^[A-Za-z0-9_.:-]{1,256}$/.test(id.slice(prefix.length))) return null;
   return { kind: 'composite', at, source, id };
 }
 
@@ -361,7 +352,7 @@ inboxRoutes.get('/', async (c) => {
       r.action_source === 'defty_capture' ? 'work_capture' : 'pending_approval';
     const wantedApprovalRows = approvalRows.filter((r) => wantsKind(approvalKind(r)));
     // The count covers every approval; the list is the page before the cursor.
-    const approvalItems: InboxItem[] = (countOnly ? [] : wantedApprovalRows).map((r) => {
+    const approvalItems: InboxItem[] = (countOnly ? [] : wantedApprovalRows).map<InboxItem>((r) => {
       const isCapture = r.action_source === 'defty_capture';
       exactAtById.set(`approval:${r.id}`, r.exact_at);
       return {
@@ -415,13 +406,14 @@ inboxRoutes.get('/', async (c) => {
       if (item.approval) item.title = approvalTitle(item.approval.proposer ?? 'unknown', item.approval.employee_name, item.approval.action);
     }
     const lastItem = items[items.length - 1];
-    const nextCursor = items.length === limit && lastItem
-      ? `${exactAtById.get(lastItem.id)!}|${lastItem.source}|${lastItem.id}`
-      : null;
     // Recheck the page's notifications last, after the other queries above.
     const pageNotificationIds = items.flatMap((item) => item.source === 'notification' ? [item.id.slice('notif:'.length)] : []);
     const stillVisible = await currentlyVisibleNotificationIds(user, pageNotificationIds);
     const visibleItems = items.filter((item) => item.source !== 'notification' || stillVisible.has(item.id.slice('notif:'.length)));
+    const lastVisible = visibleItems[visibleItems.length - 1];
+    const nextCursor = items.length === limit && lastItem
+      ? (lastVisible ? `${exactAtById.get(lastVisible.id)!}|${lastVisible.source}|${lastVisible.id}` : lastItem.created_at)
+      : null;
     // A mention stored as `[[deft:kind:id]]` in a notification's body or a DM's
     // last message is shown as the name this reader may be told, or its kind.
     // A notification's body is HTML (a mention's at most 200 characters as shown); a DM's preview is as before.

@@ -49,12 +49,12 @@ async function createFixture() {
   });
   app.route('/api/inbox', inboxRoutes);
 
-  async function addMention(title: string, at: string, id?: string) {
+  async function addNotification(type: 'mention' | 'system', title: string, at: string, id?: string) {
     const [row] = await db.insert(notifications).values({
       ...(id ? { id } : {}),
       org_id: orgId,
       user_id: userId,
-      type: 'mention',
+      type,
       title,
       body: title,
       is_read: false,
@@ -62,6 +62,8 @@ async function createFixture() {
     }).returning({ id: notifications.id });
     return `notif:${row!.id}`;
   }
+
+  const addMention = (title: string, at: string, id?: string) => addNotification('mention', title, at, id);
 
   async function addUnreadDm(name: string, at: string) {
     const spaceId = randomUUID();
@@ -101,12 +103,12 @@ async function createFixture() {
     return { status: res.status, body: await res.json() as InboxPage };
   }
 
-  async function collectAll(limit: number): Promise<{ items: InboxItem[]; counts: number[] }> {
+  async function collectAll(limit: number, extra: Record<string, string | number> = {}): Promise<{ items: InboxItem[]; counts: number[] }> {
     const items: InboxItem[] = [];
     const counts: number[] = [];
     let cursor: string | undefined;
     for (let guard = 0; guard < 25; guard++) {
-      const { status, body } = await fetchPage(cursor ? { limit, cursor } : { limit });
+      const { status, body } = await fetchPage(cursor ? { ...extra, limit, cursor } : { ...extra, limit });
       assert.equal(status, 200);
       counts.push(body.unread_count);
       items.push(...body.items);
@@ -130,7 +132,7 @@ async function createFixture() {
     await db.delete(orgs).where(eq(orgs.id, orgId));
   }
 
-  return { app, addMention, addUnreadDm, addApproval, fetchPage, collectAll, cleanup };
+  return { app, addNotification, addMention, addUnreadDm, addApproval, fetchPage, collectAll, cleanup };
 }
 
 test('mixed tie at .123456 and .123000 pages losslessly across page edges with stable order, shape, and counts', async () => {
@@ -270,6 +272,27 @@ test('plain timestamp cursors keep working as before while invalid cursors retur
       assert.equal(res.status, 400, `expected 400 for cursor ${bad}`);
       assert.equal((res.body as unknown as { code: string }).code, 'VALIDATION_ERROR');
     }
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test('kind=system pages cleanly when a colon/dot notification id sits on the page edge', async () => {
+  const fx = await createFixture();
+  try {
+    const eventId = randomUUID();
+    const newest = await fx.addNotification('system', 'sys-newest', '2026-06-05 10:20:30.300000', `sys.notice.${eventId}`);
+    const edge = await fx.addNotification('system', 'sys-edge', '2026-06-05 10:20:30.200000', `agent-line:${eventId}:paused`);
+    const older = await fx.addNotification('system', 'sys-older', '2026-06-05 10:20:30.100000', `agent-line:${eventId}:stopped`);
+
+    const page1 = await fx.fetchPage({ kind: 'system', limit: 2 });
+    assert.equal(page1.status, 200);
+    assert.deepEqual(page1.body.items.map((it) => it.id), [newest, edge]);
+    assert.equal(page1.body.next_cursor, `2026-06-05T10:20:30.200000|notification|${edge}`);
+
+    const { items, counts } = await fx.collectAll(2, { kind: 'system' });
+    assert.deepEqual(items.map((it) => it.id), [newest, edge, older]);
+    assert.ok(counts.every((c) => c === 3));
   } finally {
     await fx.cleanup();
   }
