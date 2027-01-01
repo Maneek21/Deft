@@ -1,4 +1,4 @@
-import { isConversationMessageSql } from '../lib/thread-turns.js';
+import { isConversationMessageSql, isNotHiddenMessageSql } from '../lib/thread-turns.js';
 import { truncatePlainText } from '../lib/plain-text.js';
 import { Hono } from 'hono';
 import { eq, and, ilike, desc, inArray, notInArray, or, isNotNull, sql, type SQL } from 'drizzle-orm';
@@ -90,6 +90,7 @@ export async function searchMessagesPage(i: {
     eq(messages.org_id, user.org_id),
     eq(messages.is_deleted, false),
     isConversationMessageSql(messages.metadata),
+    isNotHiddenMessageSql(messages.metadata),
     ...(words || !hasMessageFilter(filters) ? [messageSearchMatch(words)] : []),
     ...await messageFilterConditions(user, filters),
   ];
