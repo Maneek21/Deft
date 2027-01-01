@@ -76,13 +76,17 @@ async function logHeartbeatTurn(params: {
  * outcome was `no_op`, the agent hasn't seen anything new since then,
  * so a re-queue would just clutter the BYOA inbox.
  */
-async function lastTurnFor(employeeId: string): Promise<
-  typeof agentHeartbeatTurns.$inferSelect | null
-> {
+async function lastTurnFor(
+  employeeId: string,
+  orgId: string,
+): Promise<typeof agentHeartbeatTurns.$inferSelect | null> {
   const [row] = await db
     .select()
     .from(agentHeartbeatTurns)
-    .where(eq(agentHeartbeatTurns.agent_employee_id, employeeId))
+    .where(and(
+      eq(agentHeartbeatTurns.org_id, orgId),
+      eq(agentHeartbeatTurns.agent_employee_id, employeeId),
+    ))
     .orderBy(desc(agentHeartbeatTurns.fired_at))
     .limit(1);
   return row ?? null;
@@ -107,12 +111,14 @@ const LOOP_WRITES = [...LOOP_TASK_WRITES, ...LOOP_MESSAGE_WRITES];
  */
 async function detectActionLoop(
   employeeId: string,
+  orgId: string,
 ): Promise<{ loop: true; reason: string } | { loop: false }> {
   try {
     const [lastBreak] = await db
       .select({ at: agentHeartbeatTurns.fired_at })
       .from(agentHeartbeatTurns)
       .where(and(
+        eq(agentHeartbeatTurns.org_id, orgId),
         eq(agentHeartbeatTurns.agent_employee_id, employeeId),
         eq(agentHeartbeatTurns.outcome, 'skipped_unhealthy'),
       ))
@@ -125,6 +131,7 @@ async function detectActionLoop(
       })
       .from(agentActions)
       .where(and(
+        eq(agentActions.org_id, orgId),
         eq(agentActions.agent_employee_id, employeeId),
         inArray(agentActions.action, LOOP_WRITES),
         lastBreak?.at ? gt(agentActions.created_at, lastBreak.at) : undefined,
@@ -282,7 +289,7 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
       const { prompt, prompt_sha } = await buildHeartbeatPrompt(employee.id);
 
       // ─── Idempotency skip ─────────────────────────────────────────────
-      const last = await lastTurnFor(employee.id);
+      const last = await lastTurnFor(employee.id, employee.org_id);
       if (
         last &&
         last.prompt_sha === prompt_sha &&
@@ -307,7 +314,7 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
       // Before the tick is queued: when the employee's last five writes
       // repeat one task title or message text, trip the breaker so a
       // human can unwedge the agent, and queue no new work for it.
-      const loop = await detectActionLoop(employee.id);
+      const loop = await detectActionLoop(employee.id, employee.org_id);
       if (loop.loop) {
         await db
           .update(agentEmployees)
@@ -316,7 +323,10 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
             unhealthy_reason: loop.reason,
             last_heartbeat_at: new Date(),
           })
-          .where(eq(agentEmployees.id, employee.id));
+          .where(and(
+            eq(agentEmployees.id, employee.id),
+            eq(agentEmployees.org_id, employee.org_id),
+          ));
         await refreshDeliveryLines(employee.org_id, employee.id);
         console.warn("[heartbeat] <redacted>: <redacted>"
         );

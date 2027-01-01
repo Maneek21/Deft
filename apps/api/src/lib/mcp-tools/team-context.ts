@@ -532,8 +532,10 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
     if (row) put('note', id, { ...row, document_id: documentId }); else hiddenDocuments.add(`note:${id}`);
   }
 
+  // Calendar subscriptions belong to one user (routes/ics.ts); enrich only
+  // feeds owned by the current caller in this workspace.
   const feedIds = idsByType.get('calendar_feed') ?? [];
-  if (feedIds.length) {
+  if (feedIds.length && access.user_id) {
     const rows = await db.select({
       id: icsSubscriptions.id,
       label: icsSubscriptions.label,
@@ -542,7 +544,11 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
       last_synced_at: icsSubscriptions.last_synced_at,
       last_error: icsSubscriptions.last_error,
       last_event_count: icsSubscriptions.last_event_count,
-    }).from(icsSubscriptions).where(and(eq(icsSubscriptions.org_id, access.org_id), inArray(icsSubscriptions.id, feedIds)));
+    }).from(icsSubscriptions).where(and(
+      eq(icsSubscriptions.org_id, access.org_id),
+      eq(icsSubscriptions.user_id, access.user_id),
+      inArray(icsSubscriptions.id, feedIds),
+    ));
     rows.forEach((row) => put('calendar_feed', row.id, row));
   }
 
@@ -583,15 +589,18 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
     const restrictedSpace = row.resource_type === 'space' && rowMetadata?.access === 'restricted';
     const hiddenNote = hiddenDocuments.has(`${row.resource_type}:${row.resource_id}`);
     const hiddenWiki = row.resource_type === 'wiki_page' && (access.can_read_wiki === false || hiddenWikiPages.has(row.resource_id));
-    const restricted = restrictedSpace || hiddenNote || hiddenWiki;
+    const restrictedFeed = row.resource_type === 'calendar_feed' && rowMetadata === null;
+    // A team supplies its own link label independently of the private feed.
+    const hideLabel = restrictedSpace || hiddenNote || hiddenWiki;
     return {
       id: row.id,
       type: row.resource_type,
       resource_id: row.resource_id,
-      label: restricted ? null : row.label,
-      access: restricted ? 'restricted' : 'visible',
+      label: hideLabel ? null : row.label,
+      access: hideLabel || restrictedFeed ? 'restricted' : 'visible',
       restricted_reason: restrictedSpace ? 'space_membership_required' : hiddenNote
-        ? (row.resource_type === 'note' ? 'note_not_visible' : 'document_not_visible') : null,
+        ? (row.resource_type === 'note' ? 'note_not_visible' : 'document_not_visible')
+        : restrictedFeed ? 'calendar_feed_not_visible' : null,
       created_at: row.created_at,
       metadata: rowMetadata,
     };

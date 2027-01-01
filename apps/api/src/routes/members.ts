@@ -1673,8 +1673,22 @@ memberRoutes.get('/:id/offboarding-preview', async (c) => {
       return c.json({ error: 'Member not found', code: 'NOT_FOUND' }, 404);
     }
 
+    if (memberId === currentUser.id) {
+      return c.json({ error: 'Cannot remove yourself', code: 'FORBIDDEN' }, 403);
+    }
+
     if (targetMembership.role === 'owner') {
       return c.json({ error: 'Cannot remove the org owner', code: 'FORBIDDEN' }, 403);
+    }
+
+    // Preview follows the same eligibility rules as removal before reading offboarding counts.
+    const notRemovable = await checkMembershipOperation(db, {
+      orgId: currentUser.org_id,
+      targetUserId: memberId,
+      actor: { userId: currentUser.id },
+    });
+    if (notRemovable) {
+      return c.json({ error: notRemovable, code: 'FORBIDDEN' }, 403);
     }
 
     return c.json(await buildOffboardingPreview(currentUser.org_id, memberId, currentUser.id));
