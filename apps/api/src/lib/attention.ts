@@ -1118,7 +1118,9 @@ export async function syncNotificationsToAttention(
   const asked = [...new Map(drafts.map((draft) => [eventIdentity(draft.orgId, draft.userId, draft.sourceEventId), draft])).values()];
   const texts = (values: string[]) => sql`${sql.param(values)}::text[]`;
 
-  const { projected, items } = await db.transaction(async (tx) => {
+  // A back-fill can update several existing entries in a different order from
+  // marking them seen. Retry only the transaction, before any delivery.
+  const { projected, items } = await againAfterDeadlock(() => db.transaction(async (tx) => {
     // Serialize projection for a recipient with the single-item back-fill path.
     await tx.select({ id: users.id }).from(users)
       .where(inArray(users.id, drafts.map((draft) => draft.userId))).orderBy(users.id).for('no key update');
@@ -1221,7 +1223,7 @@ export async function syncNotificationsToAttention(
 
     const projectedIds = new Set(projected.map((item) => item.id));
     return { projected, items: [...projected, ...existingItems.filter((item) => !projectedIds.has(item.id))] };
-  });
+  }));
 
   const visible = await filterVisibleAttentionItemsForDelivery(items).catch((error) => {
     console.warn('[attention] visibility check failed:');

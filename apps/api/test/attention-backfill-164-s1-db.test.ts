@@ -18,7 +18,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 const url = safeTestDatabaseUrl();
 const unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
 const orgId = randomUUID();
-const users = { fresh: randomUUID(), legacy: randomUUID(), window: randomUUID() };
+const users = { fresh: randomUUID(), legacy: randomUUID(), window: randomUUID(), retry: randomUUID() };
 const projectId = randomUUID();
 const taskId = randomUUID();
 const assignedTaskId = randomUUID();
@@ -158,6 +158,31 @@ test('S1: the back-fill projects exactly what the per-row loop did (projected, u
   const assigned = fresh.find((row: { title: string }) => row.title === 'Assigned to you');
   assert.equal(assigned.event_count, 1, 'an already projected row is not projected again');
   assert.equal(assigned.version, legacy.find((row: { title: string }) => row.title === 'Assigned to you').version);
+});
+
+test('a deadlock while recording a batch retries the rolled-back projection once', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const userId = users.retry;
+  await q(`INSERT INTO notifications(id,org_id,user_id,type,title)
+    SELECT gen_random_uuid()::text,$1,$2,'system','Notice ' || n FROM generate_series(1,2) n`, [orgId, userId]);
+  const proto = pg.Client.prototype as unknown as { query: (...args: unknown[]) => unknown };
+  const original = proto.query;
+  let attempts = 0;
+  proto.query = function (this: unknown, ...args: unknown[]) {
+    const first = args[0] as string | { text: string };
+    const text = typeof first === 'string' ? first : first.text;
+    if (this !== client && /insert into "attention_events"/i.test(text) && ++attempts === 1) {
+      throw Object.assign(new Error('deadlock'), { code: '40P01' });
+    }
+    return original.apply(this, args);
+  };
+  try {
+    await attention.ensureAttentionBackfillForUser({ orgId, userId, role: 'member' });
+  } finally {
+    proto.query = original;
+  }
+  assert.equal(attempts, 2);
+  assert.deepEqual((await items(userId)).map(row => row.event_count), [1, 1]);
 });
 
 test('S1: a repeat back-fill sends at most 6 queries and changes nothing, seen and resolved items included', async (t) => {
