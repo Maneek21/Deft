@@ -395,6 +395,7 @@ test('direct conversations refuse adding people for members, owners, guests, and
   if (unavailable) return t.skip(unavailable);
   const dmId = randomUUID();
   const groupDmId = randomUUID();
+  const agentConvId = randomUUID();
   const mutableRoomId = randomUUID();
   const agentUserId = randomUUID();
   const agentEmployeeId = randomUUID();
@@ -418,22 +419,27 @@ test('direct conversations refuse adding people for members, owners, guests, and
     [agentEmployeeId, ORG, agentUserId, `dm-agent-${agentEmployeeId.slice(0, 8)}`, U.owner],
   );
   await client!.query(
-    `INSERT INTO spaces(id,org_id,name,type,created_by) VALUES
-     ($1,$4,'direct','dm',$5),
-     ($2,$4,'group direct','group_dm',$5),
-     ($3,$4,'normal room','private',$5)`,
-    [dmId, groupDmId, mutableRoomId, ORG, U.owner],
+    `INSERT INTO spaces(id,org_id,name,type,is_default,created_by) VALUES
+     ($1,$5,'direct','dm',false,$6),
+     ($2,$5,'group direct','group_dm',false,$6),
+     ($3,$5,'agent chat','agent_conversation',true,$6),
+     ($4,$5,'normal room','private',false,$6)`,
+    [dmId, groupDmId, agentConvId, mutableRoomId, ORG, U.owner],
   );
   for (const [spaceId, userId] of [
     [dmId, U.owner], [dmId, U.guest],
     [groupDmId, U.owner], [groupDmId, U.member], [groupDmId, U.guest],
+    [agentConvId, U.owner], [agentConvId, agentUserId], [agentConvId, U.guest],
     [mutableRoomId, U.creator],
   ]) {
     await client!.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), spaceId, userId]);
   }
 
+  const realtime = await harness();
   try {
-    // Member, owner, and guest in dm / group_dm all get 409 CONVERSATION_PEOPLE_FIXED — including for an agent or unknown user_id.
+    const targetTab = await realtime.open(U.member);
+    const ownerTab = await realtime.open(U.owner);
+    // Member, owner, and guest in dm / group_dm / agent_conversation all get 409 CONVERSATION_PEOPLE_FIXED — including for an agent or unknown user_id.
     for (const [spaceId, actor, target] of [
       [dmId, U.owner, U.member],
       [dmId, U.guest, U.member],
@@ -444,14 +450,21 @@ test('direct conversations refuse adding people for members, owners, guests, and
       [groupDmId, U.guest, U.leaver],
       [groupDmId, U.member, agentUserId],
       [groupDmId, U.guest, unknownUserId],
+      [agentConvId, U.owner, U.member],
+      [agentConvId, U.guest, U.member],
+      [agentConvId, U.owner, unknownUserId],
     ] as const) {
       const res = await call(actor, 'POST', `/api/spaces/${spaceId}/members`, { user_id: target });
       assert.equal(res.status, 409, `${spaceId}/${actor}/${target}: ${res.text}`);
       assert.deepEqual(res.json, expectedError);
     }
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(named(targetTab.events, 'space:member_joined'), [], 'refused add emits no member_joined event');
+    assert.deepEqual(named(ownerTab.events, 'space:member_joined'), [], 'refused add emits no event to existing members');
+    assert.equal((await client!.query('SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2', [agentConvId, U.member])).rows.length, 0);
 
     // Outsiders hear the same 403 FORBIDDEN as for any space they are not in.
-    for (const spaceId of [dmId, groupDmId]) {
+    for (const spaceId of [dmId, groupDmId, agentConvId]) {
       const outside = await call(U.leaver, 'POST', `/api/spaces/${spaceId}/members`, { user_id: U.demoted });
       assert.equal(outside.status, 403, outside.text);
       assert.deepEqual(outside.json, { error: 'Not a member of this space', code: 'FORBIDDEN' });
@@ -462,7 +475,7 @@ test('direct conversations refuse adding people for members, owners, guests, and
     assert.equal(addedNormal.status, 201, addedNormal.text);
 
     // Room type is re-checked inside the transaction: hold the room-access lock for U.owner so the request passes
-    // the pre-transaction check while the room is 'private', then change its type to 'group_dm' before releasing.
+    // the pre-transaction check while the room is 'private', then change its type to 'agent_conversation' before releasing.
     const lockKey = `deft-room-access:${ORG}:${U.owner}`;
     await client!.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockKey]);
     const inFlight = call(U.creator, 'POST', `/api/spaces/${mutableRoomId}/members`, { user_id: U.owner });
@@ -477,16 +490,34 @@ test('direct conversations refuse adding people for members, owners, guests, and
       await new Promise((r) => setTimeout(r, 10));
     }
     assert.equal(waitingOnLock, true, 'add-member transaction reached the room-access lock');
-    await client!.query("UPDATE spaces SET type = 'group_dm' WHERE id = $1", [mutableRoomId]);
+    await client!.query("UPDATE spaces SET type = 'agent_conversation' WHERE id = $1", [mutableRoomId]);
     await client!.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]);
     const raced = await inFlight;
     assert.equal(raced.status, 409, raced.text);
     assert.deepEqual(raced.json, expectedError);
     assert.equal((await client!.query('SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2', [mutableRoomId, U.owner])).rows.length, 0);
+
+    // Default-space auto-join (promoting a guest to member) joins public/private defaults but never fixed conversation types.
+    const promotedGuestId = randomUUID();
+    await client!.query('INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,$3,$4,false)', [promotedGuestId, `${promotedGuestId}@example.test`, 'Promoted Guest', 'human']);
+    await client!.query('INSERT INTO org_members(id,org_id,user_id,role) VALUES($1,$2,$3,$4)', [randomUUID(), ORG, promotedGuestId, 'guest']);
+    try {
+      const promoted = await call(U.owner, 'PATCH', `/api/members/${promotedGuestId}`, { role: 'member' });
+      assert.equal(promoted.status, 200, promoted.text);
+      const joinedRows = await client!.query('SELECT space_id FROM space_members WHERE user_id = $1', [promotedGuestId]);
+      const joinedIds = joinedRows.rows.map((r: { space_id: string }) => r.space_id);
+      assert.ok(joinedIds.includes(S.general), 'promoted member joins default public space');
+      assert.equal(joinedIds.includes(agentConvId), false, 'default-space auto-join must exclude agent_conversation');
+    } finally {
+      await client!.query('DELETE FROM space_members WHERE user_id = $1', [promotedGuestId]).catch(() => undefined);
+      await client!.query('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [ORG, promotedGuestId]).catch(() => undefined);
+      await client!.query('DELETE FROM users WHERE id = $1', [promotedGuestId]).catch(() => undefined);
+    }
   } finally {
+    await realtime.close();
     await client!.query('SELECT pg_advisory_unlock_all()').catch(() => undefined);
-    await client!.query('DELETE FROM space_members WHERE space_id = ANY($1)', [[dmId, groupDmId, mutableRoomId]]).catch(() => undefined);
-    await client!.query('DELETE FROM spaces WHERE id = ANY($1)', [[dmId, groupDmId, mutableRoomId]]).catch(() => undefined);
+    await client!.query('DELETE FROM space_members WHERE space_id = ANY($1)', [[dmId, groupDmId, agentConvId, mutableRoomId]]).catch(() => undefined);
+    await client!.query('DELETE FROM spaces WHERE id = ANY($1)', [[dmId, groupDmId, agentConvId, mutableRoomId]]).catch(() => undefined);
     await client!.query('DELETE FROM agent_employees WHERE id = $1', [agentEmployeeId]).catch(() => undefined);
     await client!.query('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [ORG, agentUserId]).catch(() => undefined);
     await client!.query('DELETE FROM users WHERE id = $1', [agentUserId]).catch(() => undefined);

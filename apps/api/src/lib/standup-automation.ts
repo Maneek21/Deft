@@ -1,5 +1,5 @@
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
-import { and, desc, eq, gte, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import {
   automationRuns,
   messages,
@@ -368,6 +368,7 @@ export async function generateDailyStandup(input: {
           eq(spaces.org_id, input.orgId),
           eq(spaces.is_default, true),
           eq(spaces.is_archived, false),
+          inArray(spaces.type, ['public', 'private']),
         )).limit(1);
       let message: typeof messages.$inferSelect | null = null;
       if (defaultSpace) {

@@ -40,7 +40,8 @@ const CONVERSATION_PEOPLE_FIXED = {
   error: "People can't be added to a direct conversation. Start a new group conversation with them instead.",
   code: 'CONVERSATION_PEOPLE_FIXED',
 } as const;
-const isDirectConversationType = (type: string | null | undefined) => type === 'dm' || type === 'group_dm';
+const isDirectConversationType = (type: string | null | undefined) =>
+  type === 'dm' || type === 'group_dm' || type === 'agent_conversation';
 
 /**
  * Whether this person manages the space as its creator: renames it, takes
