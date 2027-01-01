@@ -1,9 +1,16 @@
 import { extractNativeMentions, nativeMentionToken, NativeMentionLimitError, type NativeMentionRef } from '@deft/shared';
 import { loadNativeSource, resolveNativeMentions, searchNativeMentions, type NativeMentionContext } from './native-mentions.js';
 
+/** A key from before keys had a list of rights: everything but documents, as the document tools answer it (mcp-tools/documents.ts). */
+const OLDER_KEY_RIGHTS: readonly string[] = ['read:messages', 'read:tasks', 'read:wiki'];
+/** The rights of the key an agent's call came with. Defty has no key, and its calls name none. */
+export const rightsOfKey = (key: { token_id?: string; scopes?: readonly string[] }): readonly string[] =>
+  key.token_id ? key.scopes ?? [] : OLDER_KEY_RIGHTS;
+
 function canReadType(ref: NativeMentionRef, scopes?: readonly string[]) {
-  return !scopes || ref.resource_type === 'person'
-    || scopes.includes(ref.resource_type === 'task' ? 'read:tasks' : 'read:wiki');
+  if (!scopes || ref.resource_type === 'person') return true;
+  if (ref.resource_type === 'document') return scopes.includes('read:workspace');
+  return scopes.includes(ref.resource_type === 'task' ? 'read:tasks' : 'read:wiki');
 }
 export async function searchAgentNativeMentions(ctx: NativeMentionContext, query: string, scopes?: readonly string[]) {
   const items = await searchNativeMentions(ctx, query);
@@ -24,12 +31,12 @@ export async function resolveAgentNativeMentions(ctx: NativeMentionContext, refs
   return Promise.all(refs.map(async ref => {
     const item = byIdentity.get(nativeMentionToken(ref));
     if (!item || item.state !== 'available') return { ref, state: 'unavailable' as const };
-    const source = ref.resource_type === 'person' ? null : await loadNativeSource(ctx, {
+    const token = nativeMentionToken(ref);
+    if (ref.resource_type === 'person' || ref.resource_type === 'document') return { ...item, token };
+    const source = await loadNativeSource(ctx, {
       kind: ref.resource_type === 'task' ? 'task' : 'wiki_page', id: ref.resource_id,
     });
-    if (ref.resource_type !== 'person' && !source) return { ref, state: 'unavailable' as const };
-    return { ...item, token: nativeMentionToken(ref), ...(source ? {
-      current_source: await nativeMentionAgentSourceContext(ctx, source.content, scopes),
-    } : {}) };
+    if (!source) return { ref, state: 'unavailable' as const };
+    return { ...item, token, current_source: await nativeMentionAgentSourceContext(ctx, source.content, scopes) };
   }));
 }

@@ -18,7 +18,10 @@ import { ensureDeftyEmployee } from '../src/lib/ensure-defty-membership.js';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import { recoverInterruptedApproval } from '../src/lib/agent-action-execution-lease.js';
+import { PERSONAL_AGENT_REFUSAL } from '../src/lib/agent-management.js';
 import { createPlanRow } from '../src/lib/agent-plans.js';
+import { CONNECTED_TOOL_UNAVAILABLE_ERROR } from '../src/lib/connected-tool-access.js';
+import { WRITE_CANVAS_RETIRED_ERROR } from '../src/lib/legacy-notes.js';
 import { CapabilityService } from '../src/lib/capability-service.js';
 import { APP_RUN_LEGACY_MCP_CUTOVER_ENABLED } from '../src/lib/env.js';
 import { shutdownAppRunRuntime } from '../src/lib/app-run-runtime.js';
@@ -157,6 +160,10 @@ function appAs(userId: string, orgId = ORG) {
 
 function post(app: Hono, path: string, body?: unknown) {
   return app.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+}
+
+function put(app: Hono, path: string, body: unknown) {
+  return app.request(path, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 }
 
 const NATIVE_STEP = { id: 'list', description: 'List projects', tool: 'list_projects', params: {} };
@@ -721,4 +728,181 @@ dbTest('a connected call is made for the requester of its action row', async () 
   assert.ok(row.rows[0].executed_at && row.rows[0].error);
   await invoke(ORG, GUEST, await captureRow(GUEST, MEMBER));
   assert.equal(counter.calls, 1);
+});
+
+async function insertPaused(t: TestContext, userId: string, steps: unknown[], employeeId: string | null = null, currentStep = 0) {
+  const id = randomUUID();
+  await client.query(
+    `INSERT INTO agent_plans (id, org_id, user_id, agent_employee_id, title, steps, status, current_step, context)
+     VALUES ($1, $2, $3, $4, 'Paused plan', $5::jsonb, 'paused', $6, '{"created_via":"api"}'::jsonb)`,
+    [id, ORG, userId, employeeId, JSON.stringify(steps), currentStep],
+  );
+  t.after(async () => {
+    await client.query("DELETE FROM job_queue WHERE org_id = $1 AND name = 'plan-executor' AND data->>'planId' = $2", [ORG, id]);
+    await client.query('DELETE FROM agent_plans WHERE org_id = $1 AND id = $2', [ORG, id]);
+  });
+  return id;
+}
+
+dbTest('resuming a paused plan enforces the same step rules as approving it', async (t) => {
+  t.after(() => client.query("UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2", [ORG, CREATOR]));
+
+  // Legacy retired step: resume returns the same refusal as approval, keeps paused state, and adds no job.
+  const retiredPlanId = await insertPaused(t, MEMBER, [{
+    id: 'canvas',
+    description: 'Update canvas',
+    tool: 'write_canvas',
+    params: { space_name: 'general', content: 'Draft' },
+    status: 'waiting_approval',
+  }]);
+  const retiredApprove = await post(appAs(MEMBER), `/api/agent-plans/${retiredPlanId}/approve`);
+  const retiredResume = await post(appAs(MEMBER), `/api/agent-plans/${retiredPlanId}/resume`);
+  assert.equal(retiredApprove.status, 400);
+  assert.equal(retiredResume.status, retiredApprove.status);
+  const retiredApproveBody = await retiredApprove.json();
+  assert.deepEqual(retiredApproveBody, { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' });
+  assert.deepEqual(await retiredResume.json(), retiredApproveBody);
+  const retiredStored = await planRow(retiredPlanId);
+  assert.equal(retiredStored.status, 'paused');
+  assert.equal(retiredStored.steps[0].status, 'waiting_approval');
+  assert.equal(retiredStored.steps[0].approved_by_user_id, undefined);
+  assert.deepEqual(await executorJobUserIds(retiredPlanId), []);
+
+  // Connected step after a guest transition: both creator and admin get the same refusal as approval.
+  const guestConnectedPlanId = await insertPaused(t, CREATOR, [{ ...READ_STEP, status: 'waiting_approval' }]);
+  await client.query("UPDATE org_members SET role = 'guest' WHERE org_id = $1 AND user_id = $2", [ORG, CREATOR]);
+  const guestApprove = await post(appAs(CREATOR), `/api/agent-plans/${guestConnectedPlanId}/approve`);
+  const guestResume = await post(appAs(CREATOR), `/api/agent-plans/${guestConnectedPlanId}/resume`);
+  const adminResume = await post(appAs(ADMIN), `/api/agent-plans/${guestConnectedPlanId}/resume`);
+  assert.equal(guestApprove.status, 403);
+  assert.equal(guestResume.status, guestApprove.status);
+  assert.equal(adminResume.status, guestApprove.status);
+  const guestApproveBody = await guestApprove.json();
+  assert.deepEqual(guestApproveBody, { error: CONNECTED_TOOL_UNAVAILABLE_ERROR, code: 'FORBIDDEN' });
+  assert.deepEqual(await guestResume.json(), guestApproveBody);
+  assert.deepEqual(await adminResume.json(), guestApproveBody);
+  const guestStored = await planRow(guestConnectedPlanId);
+  assert.equal(guestStored.status, 'paused');
+  assert.equal(guestStored.steps[0].status, 'waiting_approval');
+  assert.equal(guestStored.steps[0].approved_by_user_id, undefined);
+  assert.deepEqual(await executorJobUserIds(guestConnectedPlanId), []);
+});
+
+dbTest('resuming a personal employee plan checks stamped work proof in the same transaction before enqueue', async (t) => {
+  const personalEmployeeId = `d0-emp-personal-${s}`;
+  await client.query(
+    `INSERT INTO agent_employees
+      (id, org_id, user_id, name, slug, role, runtime_kind, system_prompt, mcp_connection_ids,
+       disabled_tools, trust_level, max_daily_actions, daily_action_count, created_by,
+       is_active, is_deleted, is_byoa)
+     VALUES ($1, $2, $3, $1, $1, 'custom', 'codex', 'test', '{}'::text[], '{}'::text[], 'standard',
+       500, 0, $3, true, false, true)`,
+    [personalEmployeeId, ORG, OWNER],
+  );
+  t.after(() => client.query('DELETE FROM agent_employees WHERE org_id = $1 AND id = $2', [ORG, personalEmployeeId]));
+  const insertPersonalPaused = (steps: unknown[], currentStep = 0) =>
+    insertPaused(t, OWNER, steps, personalEmployeeId, currentStep);
+
+  // 1. An empty edited step list passes binding but lacks valid work proof: refuse, stay paused, and add no job.
+  const emptyPlanId = await insertPersonalPaused([{ ...NATIVE_STEP, status: 'pending', approved_by_user_id: OWNER }]);
+  assert.equal((await put(appAs(OWNER), `/api/agent-plans/${emptyPlanId}`, { steps: [] })).status, 200);
+  const emptyResume = await post(appAs(OWNER), `/api/agent-plans/${emptyPlanId}/resume`);
+  assert.equal(emptyResume.status, 403);
+  assert.deepEqual(await emptyResume.json(), { error: PERSONAL_AGENT_REFUSAL, code: 'FORBIDDEN' });
+  const emptyStored = await planRow(emptyPlanId);
+  assert.equal(emptyStored.status, 'paused');
+  assert.deepEqual(emptyStored.steps, []);
+  assert.deepEqual(await executorJobUserIds(emptyPlanId), []);
+
+  // 2. If personal ownership ends before the locked resume check runs, status and step stamps roll back with no job.
+  const rollbackPlanId = await insertPersonalPaused([{ ...NATIVE_STEP, status: 'waiting_approval' }]);
+  const waitLimitMs = 10_000;
+  const holder = new pg.Client({
+    connectionString: databaseUrl,
+    connectionTimeoutMillis: 3000,
+    lock_timeout: 5000,
+    statement_timeout: waitLimitMs,
+  });
+  await holder.connect();
+  const within = async <T>(work: Promise<T>, label: string): Promise<T> => {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        work,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`${label} timed out after ${waitLimitMs} ms`)), waitLimitMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  let pendingResume: Promise<Response> | undefined;
+  let rollbackResume!: Response;
+  try {
+    await holder.query('BEGIN');
+    const { rows: [pidRow] } = await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await holder.query('SELECT id FROM agent_plans WHERE org_id = $1 AND id = $2 FOR UPDATE', [ORG, rollbackPlanId]);
+    await holder.query(
+      `UPDATE agent_employees SET heartbeat_overrides = '{"owner_left":"true"}'::jsonb WHERE org_id = $1 AND id = $2`,
+      [ORG, personalEmployeeId],
+    );
+    pendingResume = Promise.resolve(post(appAs(OWNER), `/api/agent-plans/${rollbackPlanId}/resume`));
+    pendingResume.catch(() => undefined);
+
+    let blocked = false;
+    for (let attempt = 0; attempt < 200 && !blocked; attempt += 1) {
+      const { rows: [row] } = await client.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+        [pidRow!.pid],
+      );
+      blocked = (row?.n ?? 0) > 0;
+      if (!blocked) await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(blocked, 'resume did not wait on the plan row lock');
+    await holder.query('COMMIT');
+    rollbackResume = await within(pendingResume, 'resume after ownership loss');
+  } catch (err) {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    if (pendingResume) await within(pendingResume.catch(() => undefined), 'resume cleanup').catch(() => undefined);
+    throw err;
+  } finally {
+    await holder.end().catch(() => undefined);
+    await client.query(`UPDATE agent_employees SET heartbeat_overrides = '{}'::jsonb WHERE org_id = $1 AND id = $2`, [ORG, personalEmployeeId]);
+  }
+  assert.equal(rollbackResume.status, 403);
+  assert.deepEqual(await rollbackResume.json(), { error: PERSONAL_AGENT_REFUSAL, code: 'FORBIDDEN' });
+  const rollbackStored = await planRow(rollbackPlanId);
+  assert.equal(rollbackStored.status, 'paused');
+  assert.equal(rollbackStored.steps[0].status, 'waiting_approval');
+  assert.equal(rollbackStored.steps[0].approved_by_user_id, undefined);
+  assert.deepEqual(await executorJobUserIds(rollbackPlanId), []);
+
+  // 3. An owner's newly added pending step has no prior stamp until resume stamps it, then succeeds and runs.
+  const addedWorkPlanId = await insertPersonalPaused(
+    [{ ...NATIVE_STEP, status: 'completed', approved_by_user_id: OWNER, result: [] }],
+    1,
+  );
+  const addedStep = { id: 'added', description: 'List projects again', tool: 'list_projects', params: {} };
+  assert.equal((await put(appAs(OWNER), `/api/agent-plans/${addedWorkPlanId}`, { steps: [NATIVE_STEP, addedStep] })).status, 200);
+  const beforeResume = await planRow(addedWorkPlanId);
+  assert.equal(beforeResume.steps.length, 2);
+  assert.equal(beforeResume.steps[0].approved_by_user_id, OWNER);
+  assert.equal(beforeResume.steps[1].status, 'pending');
+  assert.equal(beforeResume.steps[1].approved_by_user_id, undefined);
+
+  const resumed = await post(appAs(OWNER), `/api/agent-plans/${addedWorkPlanId}/resume`);
+  assert.equal(resumed.status, 200, await resumed.clone().text());
+  const afterResume = await planRow(addedWorkPlanId);
+  assert.equal(afterResume.status, 'approved');
+  assert.equal(afterResume.steps[0].approved_by_user_id, OWNER);
+  assert.equal(afterResume.steps[1].status, 'pending');
+  assert.equal(afterResume.steps[1].approved_by_user_id, OWNER);
+  assert.deepEqual(await executorJobUserIds(addedWorkPlanId), [OWNER]);
+
+  await runPlan(addedWorkPlanId, OWNER);
+  const completed = await planRow(addedWorkPlanId);
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.steps[1].status, 'completed');
+  assert.ok(Array.isArray(completed.steps[1].result));
 });

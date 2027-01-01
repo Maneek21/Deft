@@ -28,13 +28,13 @@ This is a core release with no Hermes compatibility claim.
 
 - **Your team's own emoji in messages.** Choose one in the message field, or type its name between colons, like `:party:`. Copying a message keeps the name. Guests see the name as text.
 - **Slides show pictures and tables.** A table shows up to 20 rows and 10 columns and says when there is more. A closed fold-out shows only its title, an open one its content too.
-- **Typing in an open menu goes to the entry that starts with it.**
+- **Typing in an open menu goes to the entry that starts with it,** in Drive, tasks and most other menus. The menu of a message does not do this yet.
 - The up and down arrow keys scroll a slide that is taller than the screen.
 - After undoing an import, you see which tasks stayed, and not only how many.
 
 ### Changed
 
-- **Unread counts are quicker, and count what the chat shows.** The Inbox opens two to three times as fast with many conversations. Steps of an agent's work no longer count as unread.
+- **Unread counts are quicker, and count what the chat shows.** With many conversations, the server answers the Inbox two to three times as fast. Steps of an agent's work no longer count as unread.
 - **A document sent to one person goes to a chat with just the sender and recipient.** Retrying the same approved send returns the original result.
 - **Scheduled messages and voice messages tell people like typed ones:** mentions, keywords and direct messages, with each person's mute and quiet settings.
 - **A person is on a task once.** Somebody who is given a task is no longer an additional person on it as well. Undo gives the additional place back.

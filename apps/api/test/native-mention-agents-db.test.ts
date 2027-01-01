@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { and, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { documents, drives, driveMembers } from '@deft/db/documents';
 import { nativeMentionRef, nativeMentionToken, extractNativeMentions } from '@deft/shared';
-import { agentEmployees, agentActions, messages, tasks, wikiPages, nativeMentionDeliveries, nativeReferenceStates, agentChannelEvents, spaceMembers, jobQueue, attentionItems, notifications } from '@deft/db/schema';
+import { agentEmployees, agentActions, messages, tasks, users, wikiPages, nativeMentionDeliveries, nativeReferenceStates, agentChannelEvents, spaceMembers, jobQueue, attentionItems, notifications } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import { runAgentQuery } from '../src/lib/agent-runner.js';
@@ -354,6 +355,45 @@ test('real employee tokens read and acknowledge only their own passive task, wik
   assert.equal((await call(token, 'mention_attention_acknowledge', { attention_id: ownId })).data.acknowledged, true);
   assert.equal((await call(token, 'mention_attention_list')).data.mention_attention.length, 2);
   assert.equal((await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.org_id, f.orgId))).length, 0);
+});
+
+test('a document reference in the mention list needs document reading but no wiki access', { skip: !enabled }, async () => {
+  const { boundMentionAttention } = await import('../src/lib/mcp-tools/mention-attention.js');
+  const driveId = crypto.randomUUID(), docId = crypto.randomUUID();
+  const title = 'Plans from the team';
+  const doc = nativeMentionRef('document', docId);
+  const text = atom('person', f.agentId) + ' ' + nativeMentionToken(doc);
+  const reader = (await issueScopedEmployeeMcpToken({
+    orgId: f.orgId, employeeId: f.employeeId, resourceScopes: ['read:workspace', 'read:messages'], bcryptRounds: 4,
+  })).raw;
+  try {
+    await db.update(users).set({ agent_employee_id: f.employeeId }).where(eq(users.id, f.agentId));
+    await db.insert(drives).values({ id: driveId, org_id: f.orgId, name: 'Ideas', kind: 'private', created_by: f.ownerId });
+    await db.insert(driveMembers).values([f.ownerId, f.agentId].map(principal_id => ({
+      org_id: f.orgId, drive_id: driveId, principal_type: 'user' as const, principal_id, role: 'full' as const,
+    })));
+    await db.insert(documents).values({ id: docId, org_id: f.orgId, drive_id: driveId, title, content_json: {}, created_by: f.ownerId });
+    const [message] = await db.insert(messages).values({ org_id: f.orgId, space_id: f.publicSpaceId, user_id: f.ownerId, content: text }).returning();
+    await publishNativeMentions({ orgId: f.orgId, userId: f.ownerId }, { kind: 'message', id: message!.id }, nativeContentHash(text));
+    for (const delivery of await db.select().from(nativeMentionDeliveries).where(eq(nativeMentionDeliveries.org_id, f.orgId))) {
+      await deliverNativeMention(f.orgId, delivery.id);
+    }
+    const resolved = (await call(reader, 'native_mentions_resolve', { refs: [doc] })).data.items[0];
+    assert.equal(resolved.label, title);
+    assert.equal(resolved.current_source, undefined);
+    const attention = (await call(reader, 'mention_attention_list')).data.mention_attention;
+    const item = attention.find((row: { source: { id: string } }) => row.source.id === message!.id);
+    assert.ok(item?.current_source.references.some((ref: { label: string }) => ref.label === title));
+    const older = await boundMentionAttention({ org_id: f.orgId, employee_id: f.employeeId, employee_slug: 'rita-' + f.employeeId, trust_level: 'standard' });
+    assert.ok(older.some(row => row.source.id === message!.id));
+    assert.doesNotMatch(JSON.stringify(older), /Plans from the team/);
+    assert.doesNotMatch(JSON.stringify((await call(peopleToken, 'mention_attention_list')).data), /Plans from the team/);
+  } finally {
+    await db.delete(documents).where(and(eq(documents.org_id, f.orgId), eq(documents.id, docId)));
+    await db.delete(driveMembers).where(and(eq(driveMembers.org_id, f.orgId), eq(driveMembers.drive_id, driveId)));
+    await db.delete(drives).where(and(eq(drives.org_id, f.orgId), eq(drives.id, driveId)));
+    await db.update(users).set({ agent_employee_id: null }).where(eq(users.id, f.agentId));
+  }
 });
 
 test('agent reference reads obey live project/space restrictions, pause, deletion and rollout boundaries', { skip: !enabled }, async () => {
