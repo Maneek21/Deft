@@ -5,7 +5,7 @@ import { cutText } from './plain-text.js';
 import { nameOrderSql } from './name-order.js';
 import { signOffForAgent } from './task-sign-offs.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
-import { isConversationMessageSql } from './thread-turns.js';
+import { isConversationMessageSql, isNotHiddenMessageSql } from './thread-turns.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { knowledgeTextBy } from './defty-pictures.js';
 import { executeNativeMentionRuntimeTool } from './native-mention-runtime-tools.js';
@@ -613,6 +613,7 @@ async function executeToolCallFor(
         eq(messages.org_id, orgId),
         eq(messages.is_deleted, false),
         isConversationMessageSql(messages.metadata),
+        isNotHiddenMessageSql(messages.metadata),
         query ? messageSearchMatch(query) : undefined,
         eq(spaces.is_archived, false),
         or(
@@ -1870,6 +1871,7 @@ async function executeToolCallFor(
           and(
             eq(messages.org_id, orgId),
             eq(messages.is_deleted, false),
+            isNotHiddenMessageSql(messages.metadata),
             eq(spaces.is_archived, false),
             or(publicSpaceVisibleSql(spaces.type, spaces.org_id, _userId), sql`${spaceMembers.id} IS NOT NULL`),
             gte(messages.created_at, since),
