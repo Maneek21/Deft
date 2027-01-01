@@ -3,7 +3,7 @@ import { withoutUnverifiableReplyText } from '../lib/reply-notification-text.js'
 import { withoutUnreadablePreps } from '../lib/meeting-prep-access.js';
 // apps/api/src/routes/inbox.ts
 import { Hono } from 'hono';
-import { eq, and, desc, sql, lt, inArray } from 'drizzle-orm';
+import { eq, and, desc, sql, lt, inArray, getTableColumns } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
 import { countedMessageSql } from '../lib/thread-turns.js';
@@ -149,12 +149,74 @@ function notificationTypesForKinds(kinds: Set<InboxItemKind> | null): Notificati
     .map(([type]) => asStoredNotificationType(type));
 }
 
+type InboxSource = InboxItem['source'];
+type InboxCursor =
+  | { kind: 'plain'; before: Date }
+  | { kind: 'composite'; at: string; source: InboxSource; id: string };
+
+const INBOX_SOURCE_PREFIX: Record<InboxSource, string> = {
+  notification: 'notif:',
+  dm: 'dm:',
+  approval: 'approval:',
+};
+
+function isValidInboxTimestamp(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.\d{6}$/.exec(value);
+  if (!match) return false;
+  const [year, month, day, hour, minute, second] = match.slice(1).map(Number) as [number, number, number, number, number, number];
+  if (year === 0 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return false;
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
+  return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day;
+}
+
+function parseInboxCursor(raw: string): InboxCursor | null {
+  if (!raw.includes('|')) {
+    const before = new Date(raw);
+    return Number.isNaN(before.getTime()) ? null : { kind: 'plain', before };
+  }
+  const parts = raw.split('|');
+  if (parts.length !== 3) return null;
+  const [at, source, id] = parts as [string, string, string];
+  if (!isValidInboxTimestamp(at)) return null;
+  if (source !== 'notification' && source !== 'dm' && source !== 'approval') return null;
+  const prefix = INBOX_SOURCE_PREFIX[source];
+  if (!id.startsWith(prefix) || !/^[A-Za-z0-9_-]{1,128}$/.test(id.slice(prefix.length))) return null;
+  return { kind: 'composite', at, source, id };
+}
+
+function descText(a: string, b: string): number {
+  return a > b ? -1 : a < b ? 1 : 0;
+}
+
+function compareInboxKey(
+  a: { at: string; source: InboxSource; id: string },
+  b: { at: string; source: InboxSource; id: string },
+): number {
+  return descText(a.at, b.at) || descText(a.source, b.source) || descText(a.id, b.id);
+}
+
+function notificationCursorSql(cursor: InboxCursor | null) {
+  if (!cursor) return sql`TRUE`;
+  if (cursor.kind === 'plain') return lt(notifications.created_at, cursor.before);
+  if (cursor.source !== 'notification') return sql`${notifications.created_at} < ${cursor.at}::timestamp`;
+  const rawId = cursor.id.slice(INBOX_SOURCE_PREFIX.notification.length);
+  return sql`(${notifications.created_at}, ${notifications.id} COLLATE "C") < (${cursor.at}::timestamp, ${rawId}::text COLLATE "C")`;
+}
+
+function isAfterInboxCursor(item: InboxItem, at: string, cursor: InboxCursor | null): boolean {
+  if (!cursor) return true;
+  if (cursor.kind === 'plain') return new Date(item.created_at).getTime() < cursor.before.getTime();
+  return compareInboxKey({ at, source: item.source, id: item.id }, cursor) > 0;
+}
+
 inboxRoutes.get('/', async (c) => {
   try {
     const user = c.get('user') as { id: string; org_id: string; role?: string };
     const limit = Math.min(parseInt(c.req.query('limit') ?? '50', 10) || 50, 100);
     const cursor = c.req.query('cursor');
-    if (cursor && Number.isNaN(Date.parse(cursor))) {
+    const parsedCursor = cursor ? parseInboxCursor(cursor) : null;
+    if (cursor && !parsedCursor) {
       return c.json({ error: 'Invalid cursor', code: 'VALIDATION_ERROR' }, 400);
     }
     const parsedKinds = parseKindFilter(c.req.query('kind'));
@@ -175,7 +237,7 @@ inboxRoutes.get('/', async (c) => {
           nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
       includeRead ? sql`TRUE` : eq(notifications.is_read, false),
       notificationTypes.length > 0 ? inArray(notifications.type, notificationTypes) : sql`FALSE`,
-      cursor ? lt(notifications.created_at, new Date(cursor)) : sql`TRUE`,
+      notificationCursorSql(parsedCursor),
     );
     const unreadNotificationWhere = and(
       eq(notifications.user_id, user.id),
@@ -187,10 +249,13 @@ inboxRoutes.get('/', async (c) => {
 
     const notifRows = countOnly || notificationTypes.length === 0
       ? []
-      : await db.select()
+      : await db.select({
+        ...getTableColumns(notifications),
+        exact_at: sql<string>`to_char(${notifications.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
+      })
         .from(notifications)
         .where(notificationWhere)
-        .orderBy(desc(notifications.created_at))
+        .orderBy(desc(notifications.created_at), sql`${notifications.id} COLLATE "C" DESC`)
         .limit(limit);
 
     const [notificationCountRow] = notificationTypes.length === 0
@@ -200,6 +265,7 @@ inboxRoutes.get('/', async (c) => {
         .where(unreadNotificationWhere);
     const unreadNotificationCount = Number(notificationCountRow?.count ?? 0);
 
+    const exactAtById = new Map<string, string>(notifRows.map((n) => [`notif:${n.id}`, n.exact_at]));
     const notifItems: InboxItem[] = (await withoutUnreadablePreps(notifRows)).map(withoutUnverifiableReplyText).map((n) => ({
       id: `notif:${n.id}`,
       kind: NOTIF_KIND_MAP[n.type] ?? 'system',
@@ -231,6 +297,7 @@ inboxRoutes.get('/', async (c) => {
       const [agg] = await db.select({
         count: sql<number>`count(*)::int`,
         latest: sql<Date | null>`MAX(${messages.created_at})`.mapWith(messages.created_at),
+        latest_at: sql<string | null>`to_char(MAX(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
         preview: sql<string | null>`(SELECT content FROM ${messages} WHERE space_id = ${s.space_id} AND org_id = ${user.org_id} AND user_id <> ${user.id} AND ${countedMessageSql()} ORDER BY created_at DESC, id DESC LIMIT 1)`,
       })
         .from(messages)
@@ -243,8 +310,9 @@ inboxRoutes.get('/', async (c) => {
         ));
       if (!agg) continue;
       const count = agg.count ?? 0;
-      if (count <= 0) continue;
+      if (count <= 0 || !agg.latest_at) continue;
       const preview = agg.preview !== null && isVoiceMessageText(agg.preview) ? VOICE_MESSAGE_PREVIEW : agg.preview;
+      exactAtById.set(`dm:${s.space_id}`, agg.latest_at);
       dmItems.push({
         id: `dm:${s.space_id}`,
         kind: 'dm_unread',
@@ -273,6 +341,7 @@ inboxRoutes.get('/', async (c) => {
       action_source: agentActions.source,
       approval_tier: agentActions.approval_tier,
       created_at: agentActions.created_at,
+      exact_at: sql<string>`to_char(${agentActions.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
       agent_employee_id: agentActions.agent_employee_id,
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
@@ -284,7 +353,7 @@ inboxRoutes.get('/', async (c) => {
         eq(agentEmployees.org_id, user.org_id),
       ))
       .where(approvalWhere)
-      .orderBy(desc(agentActions.created_at)))).map((r) =>
+      .orderBy(desc(agentActions.created_at), sql`${agentActions.id} COLLATE "C" DESC`))).map((r) =>
         // D-003 last, so it always wins, as on the other lists.
         redactActionContent(documentTextParamsForViewer(r, user.id)));
 
@@ -292,10 +361,9 @@ inboxRoutes.get('/', async (c) => {
       r.action_source === 'defty_capture' ? 'work_capture' : 'pending_approval';
     const wantedApprovalRows = approvalRows.filter((r) => wantsKind(approvalKind(r)));
     // The count covers every approval; the list is the page before the cursor.
-    const listedApprovalRows = countOnly ? [] : wantedApprovalRows.filter((r) => !cursor
-      || new Date(r.created_at as unknown as string).getTime() < new Date(cursor).getTime());
-    const approvalItems: InboxItem[] = listedApprovalRows.map((r) => {
+    const approvalItems: InboxItem[] = (countOnly ? [] : wantedApprovalRows).map((r) => {
       const isCapture = r.action_source === 'defty_capture';
+      exactAtById.set(`approval:${r.id}`, r.exact_at);
       return {
         id: `approval:${r.id}`,
         kind: isCapture ? 'work_capture' : 'pending_approval',
@@ -317,12 +385,15 @@ inboxRoutes.get('/', async (c) => {
           ...(r.content_redacted ? { content_redacted: true as const } : {}),
         },
       };
-    });
+    }).filter((item) => isAfterInboxCursor(item, exactAtById.get(item.id)!, parsedCursor));
 
     // Like the approvals: all are counted, and listed are those of the page before the cursor.
-    const listedDmItems = dmItems.filter((item) => !cursor || new Date(item.created_at).getTime() < new Date(cursor).getTime());
+    const listedDmItems = dmItems.filter((item) => isAfterInboxCursor(item, exactAtById.get(item.id)!, parsedCursor));
     const all = [...notifItems, ...listedDmItems, ...approvalItems]
-      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+      .sort((a, b) => compareInboxKey(
+        { at: exactAtById.get(a.id)!, source: a.source, id: a.id },
+        { at: exactAtById.get(b.id)!, source: b.source, id: b.id },
+      ));
 
     const approvalCount = !countOnly ? wantedApprovalRows.length
       : (wantsKind('work_capture') ? Number(approvalCounts?.captures ?? 0) : 0)
@@ -344,7 +415,9 @@ inboxRoutes.get('/', async (c) => {
       if (item.approval) item.title = approvalTitle(item.approval.proposer ?? 'unknown', item.approval.employee_name, item.approval.action);
     }
     const lastItem = items[items.length - 1];
-    const nextCursor = items.length === limit && lastItem ? lastItem.created_at : null;
+    const nextCursor = items.length === limit && lastItem
+      ? `${exactAtById.get(lastItem.id)!}|${lastItem.source}|${lastItem.id}`
+      : null;
     // Recheck the page's notifications last, after the other queries above.
     const pageNotificationIds = items.flatMap((item) => item.source === 'notification' ? [item.id.slice('notif:'.length)] : []);
     const stillVisible = await currentlyVisibleNotificationIds(user, pageNotificationIds);
