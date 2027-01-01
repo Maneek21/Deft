@@ -121,6 +121,12 @@ test('by keyboard: one stop for the tools of a message, the arrows move through 
     await page.keyboard.press('ArrowRight');
     assert.equal(await focused(page), 'React @ m3');
     await page.keyboard.press('ArrowRight');
+    assert.equal(await focused(page), 'React with 👍 @ m3');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await focused(page), 'React with ❤️ @ m3');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await focused(page), 'React with 🎉 @ m3');
+    await page.keyboard.press('ArrowRight');
     assert.equal(await focused(page), 'Reply @ m3');
     await page.keyboard.press('End');
     await page.keyboard.press('Enter');
