@@ -256,14 +256,22 @@ async function openHarness(docs: Record<string, DocRecord>, options?: { delayPat
     await tab.evaluate((docId: string) => { (window as any).__deftRouter.push(`/d/${docId}`); }, id);
   };
 
-  return { context, tab, patches, errors, navigateTo };
+  const waitForPatchResponse = (id: string, title?: string) => tab.waitForResponse((res: any) => {
+    if (res.request().method() !== 'PATCH') return false;
+    if (!res.url().endsWith(`/api/documents/${id}`)) return false;
+    if (title === undefined) return true;
+    const body = res.request().postDataJSON() as { title?: string } | null;
+    return body?.title === title;
+  });
+
+  return { context, tab, patches, errors, navigateTo, waitForPatchResponse };
 }
 
 test('document title: browser Back before blur or Enter saves pending title and reopening shows it', async () => {
   const docs: Record<string, DocRecord> = {
     'doc-1': { id: 'doc-1', kind: 'document', title: 'Original Title', role: 'edit', live: true, driveId: 'd1' },
   };
-  const { context, tab, patches, errors, navigateTo } = await openHarness(docs);
+  const { context, tab, patches, errors, navigateTo, waitForPatchResponse } = await openHarness(docs);
   try {
     await navigateTo('doc-1');
     const titleInput = tab.getByRole('textbox', { name: 'Document title' });
@@ -272,9 +280,10 @@ test('document title: browser Back before blur or Enter saves pending title and 
     await titleInput.fill('Saved On Back');
     assert.equal(patches.length, 0, 'typing alone does not patch before leaving');
 
+    const saved = waitForPatchResponse('doc-1', 'Saved On Back');
     await tab.goBack();
     await tab.getByTestId('drive-page').waitFor();
-    await tab.waitForTimeout(100);
+    await saved;
 
     assert.deepEqual(patches, [{ id: 'doc-1', title: 'Saved On Back' }]);
 
@@ -292,7 +301,7 @@ test('spreadsheet title: browser Back before blur saves pending title and reopen
   const docs: Record<string, DocRecord> = {
     'sheet-1': { id: 'sheet-1', kind: 'spreadsheet', title: 'Q1 Budget', role: 'edit', live: true, driveId: 'd1' },
   };
-  const { context, tab, patches, errors, navigateTo } = await openHarness(docs);
+  const { context, tab, patches, errors, navigateTo, waitForPatchResponse } = await openHarness(docs);
   try {
     await navigateTo('sheet-1');
     const titleInput = tab.getByRole('textbox', { name: 'Document title' });
@@ -300,9 +309,10 @@ test('spreadsheet title: browser Back before blur saves pending title and reopen
     await titleInput.click();
     await titleInput.fill('Q2 Budget');
 
+    const saved = waitForPatchResponse('sheet-1', 'Q2 Budget');
     await tab.goBack();
     await tab.getByTestId('drive-page').waitFor();
-    await tab.waitForTimeout(100);
+    await saved;
 
     assert.deepEqual(patches, [{ id: 'sheet-1', title: 'Q2 Budget' }]);
 
@@ -319,7 +329,7 @@ test('document title: no extra PATCH for unchanged title, adjacent rerenders, IM
   const docs: Record<string, DocRecord> = {
     'doc-1': { id: 'doc-1', kind: 'document', title: 'Initial', role: 'edit', live: true, driveId: 'd1' },
   };
-  const { context, tab, patches, errors, navigateTo } = await openHarness(docs, { delayPatchMs: 120 });
+  const { context, tab, patches, errors, navigateTo, waitForPatchResponse } = await openHarness(docs, { delayPatchMs: 120 });
   try {
     await navigateTo('doc-1');
     const titleInput = tab.getByRole('textbox', { name: 'Document title' });
@@ -331,7 +341,7 @@ test('document title: no extra PATCH for unchanged title, adjacent rerenders, IM
     await titleInput.fill('  Initial  ');
     await tab.goBack();
     await tab.getByTestId('drive-page').waitFor();
-    await tab.waitForTimeout(80);
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.deepEqual(patches, []);
 
     // Reopen, edit, trigger adjacent rerenders, and test IME Enter: no premature PATCH.
@@ -346,14 +356,16 @@ test('document title: no extra PATCH for unchanged title, adjacent rerenders, IM
     await titleInput.evaluate((el: HTMLTextAreaElement) => {
       el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
     });
-    await tab.waitForTimeout(60);
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.deepEqual(patches, [], 'adjacent rerenders and IME Enter must not save');
 
     // Blur saves once; immediate browser Back while PATCH is still in flight must not send a second PATCH.
+    const blurSaved = waitForPatchResponse('doc-1', 'Composing Title');
     await titleInput.blur();
     await tab.goBack();
     await tab.getByTestId('drive-page').waitFor();
-    await tab.waitForTimeout(200);
+    await blurSaved;
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.deepEqual(patches, [{ id: 'doc-1', title: 'Composing Title' }]);
 
     // Reopen, type a new title, press Enter (triggers blur/save), then immediately Back: still one PATCH only.
@@ -361,10 +373,12 @@ test('document title: no extra PATCH for unchanged title, adjacent rerenders, IM
     await titleInput.waitFor();
     await titleInput.click();
     await titleInput.fill('Saved On Enter');
+    const enterSaved = waitForPatchResponse('doc-1', 'Saved On Enter');
     await titleInput.press('Enter');
     await tab.goBack();
     await tab.getByTestId('drive-page').waitFor();
-    await tab.waitForTimeout(200);
+    await enterSaved;
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.deepEqual(patches, [
       { id: 'doc-1', title: 'Composing Title' },
       { id: 'doc-1', title: 'Saved On Enter' },
@@ -381,7 +395,7 @@ test('document title: changed documentId saves only original doc; lost edit acce
     'doc-2': { id: 'doc-2', kind: 'document', title: 'Second Doc', role: 'edit', live: true, driveId: 'd1' },
     'doc-3': { id: 'doc-3', kind: 'document', title: 'Third Doc', role: 'edit', live: true, driveId: 'd1' },
   };
-  const { context, tab, patches, errors } = await openHarness(docs);
+  const { context, tab, patches, errors, waitForPatchResponse } = await openHarness(docs);
   try {
     // 1. Changing documentId prop without unmounting DocumentPage flushes to doc-1 only, never doc-2.
     await tab.evaluate(() => { (window as any).__deftSetUnkeyedDoc('doc-1'); });
@@ -389,12 +403,13 @@ test('document title: changed documentId saves only original doc; lost edit acce
     await titleInput.waitFor();
     await titleInput.click();
     await titleInput.fill('First Doc Updated');
+    const doc1Saved = waitForPatchResponse('doc-1', 'First Doc Updated');
     await tab.evaluate(() => { (window as any).__deftSetUnkeyedDoc('doc-2'); });
     await tab.waitForFunction(() => {
       const el = document.querySelector('textarea[aria-label="Document title"]') as HTMLTextAreaElement | null;
       return el?.value === 'Second Doc';
     });
-    await tab.waitForTimeout(100);
+    await doc1Saved;
     assert.deepEqual(patches, [{ id: 'doc-1', title: 'First Doc Updated' }]);
     assert.equal(docs['doc-2']!.title, 'Second Doc');
 
@@ -406,7 +421,7 @@ test('document title: changed documentId saves only original doc; lost edit acce
     await tab.getByRole('heading', { name: 'Second Doc' }).waitFor();
     await tab.evaluate(() => { (window as any).__deftSetUnkeyedDoc('doc-3'); });
     await titleInput.waitFor();
-    await tab.waitForTimeout(100);
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.deepEqual(patches, [{ id: 'doc-1', title: 'First Doc Updated' }], 'lost edit role must not PATCH');
 
     // 3. Full access revocation (403 -> NoAccessState) sends no PATCH.
@@ -417,7 +432,7 @@ test('document title: changed documentId saves only original doc; lost edit acce
     await tab.getByText(/don’t have access|don't have access/i).waitFor();
     await tab.evaluate(() => { (window as any).__deftSetUnkeyedDoc(null); });
     await tab.getByTestId('drive-page').waitFor();
-    await tab.waitForTimeout(100);
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.deepEqual(patches, [{ id: 'doc-1', title: 'First Doc Updated' }], '403 access loss must not PATCH');
 
     // 4. Session/account scope change before unmount sends no PATCH.
@@ -431,7 +446,7 @@ test('document title: changed documentId saves only original doc; lost edit acce
       (window as any).__deftSetUnkeyedDoc(null);
     });
     await tab.getByTestId('drive-page').waitFor();
-    await tab.waitForTimeout(100);
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.deepEqual(patches, [{ id: 'doc-1', title: 'First Doc Updated' }], 'scope change must not PATCH under another account');
     assert.deepEqual(errors, []);
   } finally {
@@ -443,7 +458,7 @@ test('document title: pagehide flushes pending title once and subsequent unmount
   const docs: Record<string, DocRecord> = {
     'doc-1': { id: 'doc-1', kind: 'document', title: 'Before Exit', role: 'edit', live: true, driveId: 'd1' },
   };
-  const { context, tab, patches, errors, navigateTo } = await openHarness(docs);
+  const { context, tab, patches, errors, navigateTo, waitForPatchResponse } = await openHarness(docs);
   try {
     await navigateTo('doc-1');
     const titleInput = tab.getByRole('textbox', { name: 'Document title' });
@@ -451,12 +466,96 @@ test('document title: pagehide flushes pending title once and subsequent unmount
     await titleInput.click();
     await titleInput.fill('Saved On Pagehide');
 
+    const saved = waitForPatchResponse('doc-1', 'Saved On Pagehide');
     await tab.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
+    await saved;
     await tab.goBack();
     await tab.getByTestId('drive-page').waitFor();
-    await tab.waitForTimeout(100);
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
     assert.deepEqual(patches, [{ id: 'doc-1', title: 'Saved On Pagehide' }]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('document title: a delayed first save must not erase a second pending title before Back', async () => {
+  const docs: Record<string, DocRecord> = {
+    'doc-1': { id: 'doc-1', kind: 'document', title: 'Original', role: 'edit', live: true, driveId: 'd1' },
+  };
+  const { context, tab, patches, errors, navigateTo, waitForPatchResponse } = await openHarness(docs);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let gatedFirst = false;
+  try {
+    await navigateTo('doc-1');
+    const field = tab.getByRole('textbox', { name: 'Document title' });
+    await field.waitFor();
+    await tab.route('**/api/documents/doc-1', async (route: any) => {
+      if (route.request().method() === 'PATCH' && !gatedFirst) {
+        gatedFirst = true;
+        await gate;
+      }
+      await route.fallback();
+    });
+    const sent = tab.waitForRequest((req: any) => req.method() === 'PATCH');
+    await field.fill('First save');
+    await field.blur();
+    await sent;
+    await field.fill('Second save');
+    const refreshed = tab.waitForResponse(async (res: any) =>
+      res.url().endsWith('/api/documents/doc-1')
+      && res.request().method() === 'GET'
+      && (await res.json()).document.title === 'First save');
+    release();
+    await refreshed;
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await field.inputValue(), 'Second save', 'own previous acknowledgement must keep newer pending edit');
+
+    const secondSaved = waitForPatchResponse('doc-1', 'Second save');
+    await tab.goBack();
+    await tab.getByTestId('drive-page').waitFor();
+    await secondSaved;
+    assert.deepEqual(patches.map((p) => p.title), ['First save', 'Second save']);
+
+    await tab.goForward();
+    await field.waitFor();
+    assert.equal(await field.inputValue(), 'Second save');
+    assert.deepEqual(errors, []);
+  } finally {
+    release();
+    await context.close();
+  }
+});
+
+test('document title: genuinely external server rename still updates the field and clears local draft', async () => {
+  const docs: Record<string, DocRecord> = {
+    'doc-1': { id: 'doc-1', kind: 'document', title: 'Original', role: 'edit', live: true, driveId: 'd1' },
+  };
+  const { context, tab, patches, errors, navigateTo } = await openHarness(docs);
+  try {
+    await navigateTo('doc-1');
+    const field = tab.getByRole('textbox', { name: 'Document title' });
+    await field.waitFor();
+    await field.fill('Local unsaved draft');
+
+    docs['doc-1']!.title = 'Renamed By Collaborator';
+    const refreshed = tab.waitForResponse(async (res: any) =>
+      res.url().endsWith('/api/documents/doc-1')
+      && res.request().method() === 'GET'
+      && (await res.json()).document.title === 'Renamed By Collaborator');
+    await tab.evaluate(() => (window as any).__deftRevalidateDocs());
+    await refreshed;
+    await tab.waitForFunction(() => {
+      const el = document.querySelector('textarea[aria-label="Document title"]') as HTMLTextAreaElement | null;
+      return el?.value === 'Renamed By Collaborator';
+    });
+
+    await tab.goBack();
+    await tab.getByTestId('drive-page').waitFor();
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(patches, [], 'external rename clears local draft so Back does not overwrite it');
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

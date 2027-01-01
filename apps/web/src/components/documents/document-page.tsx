@@ -275,8 +275,10 @@ const PAPER_FACE = "print:[--font-sans:'Inter',-apple-system,BlinkMacSystemFont,
  * mid-glyph, so the editable field is a one-line-at-a-time textarea that grows with its text (Enter saves, as before).
  * Its size and face are `deft-doc-title`'s, on a phone too, where globals.css sets every field to 16 px (iOS zoom).
  */
-function TitleField({ title, editable, onSave, onDraftChange, onEnter }: {
-  title: string; editable: boolean; onSave: (next: string) => void;
+function TitleField({ documentId, title, editable, syncValue, onSave, onDraftChange, onEnter }: {
+  documentId: string; title: string; editable: boolean;
+  syncValue?: { value: string; seq: number } | null;
+  onSave: (next: string) => void;
   onDraftChange?: (next: string) => void;
   /** Enter: on to the text, which saves the title as it loses the cursor. False when the text can't take it. */
   onEnter?: () => boolean;
@@ -311,12 +313,20 @@ function TitleField({ title, editable, onSave, onDraftChange, onEnter }: {
       document.fonts?.removeEventListener('loadingdone', fit);
     };
   }, [editable, title, fit]);
+  useEffect(() => {
+    const element = field.current;
+    if (!editable || !element || !syncValue) return;
+    if (element.value !== syncValue.value) {
+      element.value = syncValue.value;
+      fit();
+    }
+  }, [editable, syncValue, fit]);
   if (!editable) return <h1 className={className} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</h1>;
   return (
     <>
       <textarea
         ref={field}
-        key={title}
+        key={documentId}
         defaultValue={title}
         rows={1}
         placeholder="Untitled"
@@ -490,14 +500,18 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   const [lost, setLost] = useState(false);
   const mountedRef = useRef(true);
   const currentTargetRef = useRef<{ scope: string | null; documentId: string }>({ scope: scope ?? null, documentId });
-  currentTargetRef.current = { scope: scope ?? null, documentId };
   const pendingTitleRef = useRef<{ scope: string; documentId: string; driveId: string; draft: string } | null>(null);
   const committedTitleRef = useRef<{ scope: string; documentId: string; title: string } | null>(null);
+  const ownSavedTitlesRef = useRef<{ scope: string; documentId: string; titles: Set<string> } | null>(null);
   const seenServerTitleRef = useRef<{ scope: string; documentId: string; title: string } | null>(null);
+  const [titleSync, setTitleSync] = useState<{ documentId: string; value: string; seq: number } | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+  useEffect(() => {
+    currentTargetRef.current = { scope: scope ?? null, documentId };
+  }, [scope, documentId]);
   const moreActionsRef = useRef<HTMLButtonElement>(null);
   const [presentation, setPresentation] = useState<{ key: string; slides: Slide[]; startedAt: number } | null>(null);
   const loseAccess = useCallback(() => {
@@ -820,28 +834,47 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     void mutateCache(driveTreeKey(driveId));
   }, [driveId, scope, mutateCache]);
   const accessDenied = !scope || lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access';
+  const documentLoaded = document !== null;
+  const serverTitle = document?.title;
   const currentTitleEditable = Boolean(scope && document && canEditRole(document.role) && !fallback && !keepsUnsaved && !accessDenied);
-  // Drop any unsaved draft for the current document if edit access is lost or the server title changed.
-  if (
-    pendingTitleRef.current
-    && pendingTitleRef.current.documentId === documentId
-    && (accessDenied || (document !== null && !currentTitleEditable))
-  ) {
-    pendingTitleRef.current = null;
-  }
-  if (scope && document) {
-    const prevSeen = seenServerTitleRef.current;
+  const revalidateRef = useRef(revalidate);
+  useEffect(() => {
+    revalidateRef.current = revalidate;
+  }, [revalidate]);
+
+  // Drop any unsaved draft for the current document if edit access is lost.
+  useEffect(() => {
     if (
-      prevSeen
-      && prevSeen.scope === scope
-      && prevSeen.documentId === documentId
-      && prevSeen.title !== document.title
+      pendingTitleRef.current
+      && pendingTitleRef.current.documentId === documentId
+      && (accessDenied || (documentLoaded && !currentTitleEditable))
     ) {
       pendingTitleRef.current = null;
-      committedTitleRef.current = { scope, documentId, title: document.title.trim() };
     }
-    seenServerTitleRef.current = { scope, documentId, title: document.title };
-  }
+  }, [scope, documentId, documentLoaded, currentTitleEditable, accessDenied]);
+
+  // Sync the title field on genuinely external server renames, while preserving
+  // a newer pending edit when the server merely acknowledges our own earlier save.
+  useEffect(() => {
+    if (!scope || serverTitle === undefined) return;
+    const prev = seenServerTitleRef.current;
+    seenServerTitleRef.current = { scope, documentId, title: serverTitle };
+    if (!prev || prev.scope !== scope || prev.documentId !== documentId || prev.title === serverTitle) return;
+
+    const trimmed = serverTitle.trim();
+    const own = ownSavedTitlesRef.current;
+    const isOwnAck = Boolean(own && own.scope === scope && own.documentId === documentId && own.titles.delete(trimmed));
+    const hasNewerPending = Boolean(
+      pendingTitleRef.current
+      && pendingTitleRef.current.scope === scope
+      && pendingTitleRef.current.documentId === documentId,
+    );
+    if (isOwnAck && hasNewerPending) return;
+
+    pendingTitleRef.current = null;
+    committedTitleRef.current = { scope, documentId, title: trimmed };
+    setTitleSync((prevSync) => ({ documentId, value: serverTitle, seq: (prevSync?.seq ?? 0) + 1 }));
+  }, [scope, documentId, serverTitle]);
 
   const saveTitleFor = useCallback(async (
     target: { scope: string; documentId: string; driveId: string },
@@ -849,6 +882,12 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     options?: { keepalive?: boolean },
   ) => {
     if (!target.scope || getActiveSessionCacheScope() !== target.scope) return;
+    const existingOwn = ownSavedTitlesRef.current;
+    if (existingOwn && existingOwn.scope === target.scope && existingOwn.documentId === target.documentId) {
+      existingOwn.titles.add(title);
+    } else {
+      ownSavedTitlesRef.current = { scope: target.scope, documentId: target.documentId, titles: new Set([title]) };
+    }
     const stillHere = () =>
       mountedRef.current
       && currentTargetRef.current.scope === target.scope
@@ -860,6 +899,10 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     );
     if (getActiveSessionCacheScope() !== target.scope) return;
     if (!outcome.ok) {
+      const own = ownSavedTitlesRef.current;
+      if (own && own.scope === target.scope && own.documentId === target.documentId) {
+        own.titles.delete(title);
+      }
       if (stillHere()) {
         if (
           committedTitleRef.current?.scope === target.scope
@@ -875,36 +918,42 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       for (const key of documentTitleKeys(target.driveId)) void mutateCache(key);
     }
     if (stillHere()) {
-      await revalidate();
+      await revalidateRef.current();
     } else if (outcome.ok) {
       const targetDocKey = documentKey(target.scope, target.documentId);
-      if (targetDocKey) void mutateCache(targetDocKey);
+      if (targetDocKey) {
+        void mutateCache(
+          targetDocKey,
+          (current: { document?: DocumentView } | undefined) => (
+            current?.document ? { ...current, document: { ...current.document, title } } : current
+          ),
+          { revalidate: true },
+        );
+      }
     }
-  }, [mutateCache, revalidate]);
-
-  const flushPendingTitleRef = useRef<(expectedScope: string, expectedDocId: string, keepalive: boolean) => void>(() => {});
-  flushPendingTitleRef.current = (expectedScope, expectedDocId, keepalive) => {
-    const pending = pendingTitleRef.current;
-    if (!pending || pending.scope !== expectedScope || pending.documentId !== expectedDocId) return;
-    pendingTitleRef.current = null;
-    if (getActiveSessionCacheScope() !== pending.scope) return;
-    committedTitleRef.current = { scope: pending.scope, documentId: pending.documentId, title: pending.draft };
-    void saveTitleFor(
-      { scope: pending.scope, documentId: pending.documentId, driveId: pending.driveId },
-      pending.draft,
-      keepalive ? { keepalive: true } : undefined,
-    );
-  };
+  }, [mutateCache]);
 
   useEffect(() => {
     if (!scope) return;
-    const onPageHide = () => flushPendingTitleRef.current(scope, documentId, true);
+    const flush = (keepalive: boolean) => {
+      const pending = pendingTitleRef.current;
+      if (!pending || pending.scope !== scope || pending.documentId !== documentId) return;
+      pendingTitleRef.current = null;
+      if (getActiveSessionCacheScope() !== pending.scope) return;
+      committedTitleRef.current = { scope: pending.scope, documentId: pending.documentId, title: pending.draft };
+      void saveTitleFor(
+        { scope: pending.scope, documentId: pending.documentId, driveId: pending.driveId },
+        pending.draft,
+        keepalive ? { keepalive: true } : undefined,
+      );
+    };
+    const onPageHide = () => flush(true);
     window.addEventListener('pagehide', onPageHide);
     return () => {
       window.removeEventListener('pagehide', onPageHide);
-      flushPendingTitleRef.current(scope, documentId, false);
+      flush(false);
     };
-  }, [scope, documentId]);
+  }, [scope, documentId, saveTitleFor]);
 
   const presentKey = !accessDenied && document && !isSpreadsheet && panel !== 'changes' && !reviewing
     ? `${scope}\u0000${document.role}\u0000${content.data?.document.role ?? document.role}\u0000${documentId}`
@@ -1185,7 +1234,14 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
               {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <TitleField title={document.title} editable={titleEditable} onDraftChange={handleTitleDraft} onSave={saveTitle} />
+                <TitleField
+                  documentId={documentId}
+                  title={document.title}
+                  editable={titleEditable}
+                  syncValue={titleSync?.documentId === documentId ? titleSync : null}
+                  onDraftChange={handleTitleDraft}
+                  onSave={saveTitle}
+                />
                 {/* The dot and the edited line stay together, as on a document. */}
                 <span className="flex min-w-0 items-center gap-2.5">
                   <DocumentKnowledgeDot pages={knowledgePages} />
@@ -1206,7 +1262,13 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
                 {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
               </div>
               <div ref={setTitleElement}>
-                <TitleField title={document.title} editable={titleEditable} onDraftChange={handleTitleDraft} onSave={saveTitle}
+                <TitleField
+                  documentId={documentId}
+                  title={document.title}
+                  editable={titleEditable}
+                  syncValue={titleSync?.documentId === documentId ? titleSync : null}
+                  onDraftChange={handleTitleDraft}
+                  onSave={saveTitle}
                   onEnter={() => {
                     if (!liveEditor || liveEditor.isDestroyed || !liveEditor.isEditable) return false;
                     liveEditor.commands.focus('start');
