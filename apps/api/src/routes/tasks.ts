@@ -792,13 +792,13 @@ taskRoutes.get('/table', async (c) => {
     }
 
     const baseWhere = and(...baseConditions);
-    const readCount = db.select({ total: sql<number>`count(*)::int` })
+    const [countRow] = await db.select({ total: sql<number>`count(*)::int` })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .leftJoin(users, eq(tasks.assignee_id, users.id))
       .where(baseWhere);
 
-    const readPage = db.select({
+    const rows = await db.select({
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
@@ -840,11 +840,6 @@ taskRoutes.get('/table', async (c) => {
       .orderBy(...tableOrderBy(keys, days))
       .limit(query.pageSize + 1);
 
-    // Size ranking adds work to the page query. Its count is independent.
-    // Keep the same two-read ceiling as the hydration below.
-    const [[countRow], rows] = sizeKey
-      ? await Promise.all([readCount, readPage])
-      : [await readCount, await readPage] as const;
     const rawPageRows = rows.slice(0, query.pageSize);
     const taskIds = rawPageRows.map((task) => task.id);
     if (taskIds.length === 0) {
