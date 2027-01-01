@@ -17,6 +17,7 @@ import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js'
 import { toPlainText } from '../lib/plain-text.js';
 import { createNativeKnowledge } from '../lib/native-context-create.js';
 import { peopleViewer } from '../lib/people-visibility.js';
+import { knowledgeLimit, knowledgePage } from '../lib/pagination.js';
 import { MESSAGE_KNOWLEDGE_IDS_PER_READ, messageKnowledgeSources } from '../lib/message-knowledge-sources.js';
 import {
   guardedOriginMessageIdSql,
@@ -133,8 +134,8 @@ knowledgeAggRoutes.get('/', async (c) => {
   try {
     const user = c.get('user');
     const typeFilter = c.req.query('type');
-    const page = parseInt(c.req.query('page') || '1');
-    const limit = Math.min(parseInt(c.req.query('limit') || '50'), 100);
+    const page = knowledgePage.parse(c.req.query('page'));
+    const limit = knowledgeLimit.parse(c.req.query('limit'));
     const offset = (page - 1) * limit;
 
     const conditions: any[] = [
@@ -238,7 +239,7 @@ knowledgeRoutes.get('/:spaceId/knowledge', async (c) => {
     const user = c.get('user');
     const spaceId = c.req.param('spaceId');
     const typeFilter = c.req.query('type');
-    const limitParam = Math.min(parseInt(c.req.query('limit') || '50'), 100);
+    const limitParam = knowledgeLimit.parse(c.req.query('limit'));
 
     // Reading: a member of the space, or a member of the workspace (never a
     // guest) reading a public space before joining it. Which pages are listed

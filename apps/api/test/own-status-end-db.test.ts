@@ -218,3 +218,88 @@ test('timed Do Not Disturb round-trips its expiry and GET /members never writes 
     ['🌙', 'Do Not Disturb', evenLaterIso],
   );
 });
+
+test('PATCH /users/dnd requires a boolean enabled value before updating status or emitting events', async () => {
+  const futureIso = new Date(Date.now() + 30 * 60_000).toISOString();
+  await store(futureIso.slice(0, -1));
+  const baseline = await storedStatus(person);
+  assert.equal(baseline[0], '🍜');
+  assert.equal(baseline[1], 'Lunch');
+  assert.ok(baseline[2]);
+
+  const invalidBodies: Array<[string, string | undefined]> = [
+    ['string false', JSON.stringify({ enabled: 'false' })],
+    ['string true', JSON.stringify({ enabled: 'true' })],
+    ['number 1', JSON.stringify({ enabled: 1 })],
+    ['number 0', JSON.stringify({ enabled: 0 })],
+    ['null enabled', JSON.stringify({ enabled: null })],
+    ['missing enabled', JSON.stringify({})],
+    ['json null', 'null'],
+    ['json array', '[]'],
+    ['malformed json', '{"enabled":'],
+    ['empty body', ''],
+  ];
+
+  for (const [label, body] of invalidBodies) {
+    const heardBefore = heard.length;
+    const response = await app.request('/users/dnd', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'x-test-user': person },
+      body,
+    });
+    assert.equal(response.status, 400, label);
+    const json = await response.json() as { error: string; code: string };
+    assert.equal(json.code, 'VALIDATION_ERROR', label);
+    assert.equal(typeof json.error, 'string', label);
+    assert.deepEqual(await storedStatus(person), baseline, `${label}: database unchanged`);
+    assert.equal(heard.length, heardBefore, `${label}: no socket event emitted`);
+  }
+
+  const heardBeforeOn = heard.length;
+  const onRes = await app.request('/users/dnd', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'x-test-user': person },
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(onRes.status, 200);
+  assert.deepEqual(await onRes.json(), { success: true, dnd: true });
+  assert.deepEqual(await storedStatus(person), ['🌙', 'Do Not Disturb', null]);
+  assert.equal(heard.length, heardBeforeOn + 1);
+  assert.deepEqual(heard.at(-1), {
+    event: 'user:status_changed',
+    user_id: person,
+    status_emoji: '🌙',
+    status_text: 'Do Not Disturb',
+    dnd: true,
+  });
+
+  for (const [label, body] of [['missing while active', '{}'], ['string false while active', '{"enabled":"false"}']] as const) {
+    const heardBefore = heard.length;
+    const response = await app.request('/users/dnd', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'x-test-user': person },
+      body,
+    });
+    assert.equal(response.status, 400, label);
+    assert.deepEqual(await storedStatus(person), ['🌙', 'Do Not Disturb', null], `${label}: DND kept`);
+    assert.equal(heard.length, heardBefore, `${label}: no socket event`);
+  }
+
+  const heardBeforeOff = heard.length;
+  const offRes = await app.request('/users/dnd', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'x-test-user': person },
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(offRes.status, 200);
+  assert.deepEqual(await offRes.json(), { success: true, dnd: false });
+  assert.deepEqual(await storedStatus(person), [null, null, null]);
+  assert.equal(heard.length, heardBeforeOff + 1);
+  assert.deepEqual(heard.at(-1), {
+    event: 'user:status_changed',
+    user_id: person,
+    status_emoji: null,
+    status_text: null,
+    dnd: false,
+  });
+});
