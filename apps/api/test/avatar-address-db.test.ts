@@ -339,7 +339,7 @@ test('the signed-in person: the address when asked for, the stored photo otherwi
   }
 });
 
-test('task detail and activity carry short addresses without extra queries and shrink responses', { skip }, async () => {
+test('task detail and activity load photo links once per list and shrink responses', { skip }, async () => {
   const varies = (response: Response) => (response.headers.get('vary') ?? '').split(',').map((name) => name.trim().toLowerCase()).filter(Boolean).sort();
   const assertTextEqual = (actual: string, expected: string, message: string) => {
     if (actual !== expected) {
@@ -398,7 +398,8 @@ test('task detail and activity carry short addresses without extra queries and s
     createdAt: new Date(Date.UTC(2026, 0, 2, 0, 0, index)),
   }));
 
-  const subtaskIds = subtaskSpecs.map((s) => s.id);
+  const unassignedId = randomUUID();
+  const subtaskIds = [...subtaskSpecs.map((s) => s.id), unassignedId];
   const allFixtureTaskIds = [detailTask, activity100Task, singleAuthorTask];
   const oneAuthor = largeActivitySpecs.map(({ createdAt }) => ({ id: randomUUID(), createdAt, userId: creatorId }));
 
@@ -441,6 +442,11 @@ test('task detail and activity carry short addresses without extra queries and s
         subtaskSpecs.map((s) => s.sortOrder),
       ],
     );
+    await client.query(
+      `INSERT INTO tasks (id, org_id, project_id, number, title, created_by, parent_task_id)
+       VALUES ($1, $2, $3, 1004, 'Unassigned', $4, $5)`,
+      [unassignedId, org, project, viewer, activity100Task],
+    );
     for (const [taskId, rows] of [
       [detailTask, smallActivitySpecs],
       [activity100Task, largeActivitySpecs],
@@ -462,11 +468,15 @@ test('task detail and activity carry short addresses without extra queries and s
     const smallActivityPath = `/api/tasks/${detailTask}/activity`;
     const singleAuthorPath = `/api/tasks/${singleAuthorTask}/activity`;
     const largeActivityPath = `/api/tasks/${activity100Task}/activity`;
+    const unassignedPath = `/api/tasks/${activity100Task}`;
+    const emptyActivityPath = `/api/tasks/${unassignedId}/activity`;
     const cases = [
       { label: 'task detail (?include=sign_offs,time)', path: detailPath },
       { label: 'task activity (small)', path: smallActivityPath },
       { label: 'task activity (100 rows, one author)', path: singleAuthorPath },
       { label: 'task activity (100 rows, 60 authors)', path: largeActivityPath },
+      { label: 'task detail (no subtask assignees)', path: unassignedPath },
+      { label: 'task activity (empty)', path: emptyActivityPath },
     ] as const;
 
     // Warm up pool connections and prepared statements before counting SQL statements.
@@ -510,10 +520,12 @@ test('task detail and activity carry short addresses without extra queries and s
       assert.ok(!jsonLegacy.body.includes('/api/avatars/'), `${label}: legacy response included a short avatar address`);
       assertTextEqual(expandAddresses(optIn.body), jsonLegacy.body, `${label}: expanding short addresses must reconstruct legacy bytes`);
 
-      assert.ok(optIn.sqlCount > 0, `${label}: expected SQL queries`);
-      assert.ok(optIn.sqlCount <= jsonLegacy.sqlCount, `${label}: opt-in SQL count (${optIn.sqlCount}) exceeded application/json (${jsonLegacy.sqlCount})`);
-      assert.ok(optIn.sqlCount <= absentLegacy.sqlCount, `${label}: opt-in SQL count (${optIn.sqlCount}) exceeded absent Accept (${absentLegacy.sqlCount})`);
-      assert.ok(optIn.bytes < jsonLegacy.bytes, `${label}: opt-in bytes (${optIn.bytes}) did not decrease below legacy (${jsonLegacy.bytes})`);
+      const hasPeople = path !== unassignedPath && path !== emptyActivityPath;
+      assert.ok(jsonLegacy.sqlCount > 0, `${label}: expected SQL queries`);
+      assert.equal(absentLegacy.sqlCount, jsonLegacy.sqlCount, `${label}: legacy query counts`);
+      assert.equal(optIn.sqlCount, jsonLegacy.sqlCount + (hasPeople ? 1 : 0), `${label}: one lookup per populated list`);
+      if (hasPeople) assert.ok(optIn.bytes < jsonLegacy.bytes, `${label}: expected a smaller response`);
+      else assert.equal(optIn.bytes, jsonLegacy.bytes, `${label}: no photos to replace`);
 
       console.log(`[avatar-address] ${label}: opt-in=${optIn.bytes}B (${optIn.sqlCount} SQL), application/json=${jsonLegacy.bytes}B (${jsonLegacy.sqlCount} SQL), absent=${absentLegacy.bytes}B (${absentLegacy.sqlCount} SQL)`);
       parsedOptIn.set(path, JSON.parse(optIn.body));
@@ -544,10 +556,10 @@ test('task detail and activity carry short addresses without extra queries and s
       if (spec.assignee === null) assert.equal(row.assignee_name, null, `subtask ${index} null assignee_name`);
     }
 
-    const nullDetailRes = await get(`/api/tasks/${activity100Task}`, viewer, ACCEPT);
-    assert.equal(nullDetailRes.status, 200);
-    assert.deepEqual(varies(nullDetailRes), ['accept', 'origin']);
-    const nullDetail = await nullDetailRes.json() as any;
+    assert.deepEqual(parsedOptIn.get(emptyActivityPath), []);
+    const nullDetail = parsedOptIn.get(unassignedPath);
+    assert.deepEqual(nullDetail.subtasks.map((s: any) => s.id), [unassignedId]);
+    assert.equal(nullDetail.subtasks[0].assignee_avatar, null);
     assert.equal(nullDetail.creator_avatar, null);
     assert.equal(nullDetail.creator?.avatar_url, null);
     assert.equal(nullDetail.assignee_avatar, null);

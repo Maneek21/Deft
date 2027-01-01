@@ -1491,7 +1491,7 @@ taskRoutes.get('/:id', async (c) => {
     /** The tasks and the message around it. */
     const readAround = async (task: TaskRow) => {
       // Fetch subtasks
-      const subtasks = await db.select({
+      const subtaskRows = await db.select({
         id: tasks.id,
         number: tasks.number,
         title: tasks.title,
@@ -1501,7 +1501,7 @@ taskRoutes.get('/:id', async (c) => {
         sort_order: tasks.sort_order,
         parent_task_id: tasks.parent_task_id,
         assignee_name: users.name,
-        assignee_avatar: avatarColumn(c),
+        assignee_avatar: avatarInRows(c),
         assignee_kind: users.kind,
       })
         .from(tasks)
@@ -1509,6 +1509,7 @@ taskRoutes.get('/:id', async (c) => {
         .where(and(eq(tasks.parent_task_id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id)))
         .orderBy(asc(tasks.sort_order));
 
+      const subtasks = await withAvatars(c, subtaskRows, 'assignee_id', 'assignee_avatar');
       const additionalMap = await additionalAssigneesByTask(
         [task.id, ...subtasks.map((subtask) => subtask.id)],
         { orgId: user.org_id, userId: user.id, context: c, includeTemplateTaskId: task.is_template ? task.id : null },
@@ -1934,7 +1935,7 @@ taskRoutes.get('/:id/activity', async (c) => {
       new_value: toldTaskActivityValueSql(taskActivity.new_value, {}, viewer),
       created_at: taskActivity.created_at,
       user_name: users.name,
-      user_avatar: avatarColumn(c),
+      user_avatar: avatarInRows(c),
       user_kind: users.kind,
       acting_agent_employee_id: actingAgent(taskActivity.acting_agent_employee_id),
       agent_employee_name: actingAgent(agentEmployees.name),
@@ -1948,7 +1949,7 @@ taskRoutes.get('/:id/activity', async (c) => {
       .where(and(eq(taskActivity.org_id, user.org_id), eq(taskActivity.task_id, taskId), toldTaskActivitySql([fullWorkspaceViewSql(user.id, sql`${user.org_id}`)])))
       .orderBy(desc(taskActivity.created_at));
 
-    return c.json(result);
+    return c.json(await withAvatars(c, result, 'user_id', 'user_avatar'));
   } catch (err) {
     console.error('Failed to fetch task activity:');
     return c.json({ error: 'Failed to fetch activity', code: 'INTERNAL_ERROR' }, 500);
