@@ -29,6 +29,7 @@ export async function notifyThreadRepliers(input: {
   noticeId: (userId: string) => string;
 }): Promise<void> {
   const { space, body } = input;
+  const excluded = [...new Set(input.excludeUserIds)];
   const repliers = await db.select({ user_id: messages.user_id }).from(messages)
     .innerJoin(users, eq(users.id, messages.user_id))
     .innerJoin(orgMembers, and(eq(orgMembers.user_id, messages.user_id), eq(orgMembers.org_id, input.orgId), eq(orgMembers.is_active, true)))
@@ -39,9 +40,16 @@ export async function notifyThreadRepliers(input: {
       eq(messages.parent_id, input.parentId),
       eq(messages.is_deleted, false),
       isNotHiddenMessageSql(messages.metadata),
+      sql`EXISTS (SELECT 1 FROM ${messages} target
+        WHERE target.id = ${input.replyId}
+          AND target.org_id = ${input.orgId}
+          AND target.space_id = ${input.spaceId}
+          AND target.parent_id = ${input.parentId}
+          AND target.is_deleted = false
+          AND (${messages.created_at}, ${messages.id}) < (target.created_at, target.id))`,
       eq(users.kind, 'human'),
       eq(users.is_agent, false),
-      notInArray(messages.user_id, [...new Set(input.excludeUserIds)]),
+      excluded.length > 0 ? notInArray(messages.user_id, excluded) : undefined,
     ))
     .groupBy(messages.user_id)
     .orderBy(desc(sql`max(${messages.created_at})`), messages.user_id)
