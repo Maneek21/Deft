@@ -14,6 +14,7 @@ const HARNESS = `
 import React, { useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AppDialog, AppMenu } from './src/components/overlay-primitives';
+import { MenuKeys, MessageMenuItem } from './src/components/message-tools';
 import { MenuSelect } from './src/components/controls/menu-select';
 
 function makePlaces() {
@@ -47,14 +48,19 @@ function Harness() {
   const [place, setPlace] = useState('top');
   const [dialogOpen, setDialogOpen] = useState(true);
   const [searchMenuOpen, setSearchMenuOpen] = useState(false);
+  const [messageMenuOpen, setMessageMenuOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [note, setNote] = useState('');
+  const [msgFilter, setMsgFilter] = useState('');
+  const [msgNote, setMsgNote] = useState('');
   const searchBtn = useRef(null);
+  const messageMenuBtn = useRef(null);
 
   return (
     <main data-ready style={{ padding: 16 }}>
       <button type="button" onClick={() => setDialogOpen(true)}>Open move</button>
       <button ref={searchBtn} type="button" onClick={() => setSearchMenuOpen((v) => !v)}>Open search menu</button>
+      <button ref={messageMenuBtn} type="button" onClick={() => setMessageMenuOpen((v) => !v)}>Open message menu</button>
       <div data-chosen>{place}</div>
       <AppDialog open={dialogOpen} onClose={() => setDialogOpen(false)} title="Move document">
         <MenuSelect
@@ -84,6 +90,19 @@ function Harness() {
           { label: 'Zebra', onSelect() {} },
         ]}
       />
+      {messageMenuOpen && (
+        <div role="menu" aria-label="Message menu">
+          <MenuKeys returnRef={messageMenuBtn} onLeave={() => setMessageMenuOpen(false)}>
+            <input aria-label="Message filter" value={msgFilter} onChange={(e) => setMsgFilter(e.target.value)} />
+            <textarea aria-label="Message note" value={msgNote} onChange={(e) => setMsgNote(e.target.value)} />
+            <MessageMenuItem label="Edit" onClick={() => {}} />
+            <MessageMenuItem label="Forward" onClick={() => {}} />
+            <MessageMenuItem label="Save for later" onClick={() => {}} />
+            <MessageMenuItem label="Save to Knowledge" onClick={() => {}} />
+            <MessageMenuItem label="Delete" onClick={() => {}} danger />
+          </MenuKeys>
+        </div>
+      )}
     </main>
   );
 }
@@ -264,5 +283,54 @@ test('modifiers, IME composition, and text fields inside a menu are left alone; 
   await filterMenu.getByRole('menuitem', { name: 'Alpha' }).focus();
   await page.keyboard.type('mar', { delay: 30 });
   assert.equal(await activeText(page), 'Marketing');
+  assert.deepEqual(errors, []);
+});
+
+test('MenuKeys supports letter typeahead while leaving editable entries, shortcuts, IME, arrows, and Tab intact', async (t) => {
+  const { page, errors } = await openPage(t);
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog').waitFor({ state: 'detached' });
+
+  await page.getByRole('button', { name: 'Open message menu' }).click();
+  const msgMenu = page.getByRole('menu', { name: 'Message menu' });
+  await msgMenu.waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Edit');
+
+  // Typing inside editable entries inside MenuKeys must stay in those fields.
+  const filterInput = msgMenu.getByLabel('Message filter');
+  await filterInput.click();
+  await page.keyboard.type('for', { delay: 30 });
+  assert.equal(await filterInput.inputValue(), 'for');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Message filter');
+
+  const noteArea = msgMenu.getByLabel('Message note');
+  await noteArea.click();
+  await page.keyboard.type('del', { delay: 30 });
+  assert.equal(await noteArea.inputValue(), 'del');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Message note');
+
+  // Focusing a menu item supports letter typeahead and cycling.
+  await msgMenu.getByRole('menuitem', { name: 'Edit' }).focus();
+  await page.keyboard.press('f');
+  assert.equal((await activeText(page)).trim(), 'Forward');
+
+  await page.waitForTimeout(600);
+  await page.keyboard.press('s');
+  assert.equal((await activeText(page)).trim(), 'Save for later');
+  await page.keyboard.press('s');
+  assert.equal((await activeText(page)).trim(), 'Save to Knowledge');
+
+  // Modifiers and IME do not move focus; Tab closes and returns focus.
+  await page.keyboard.press('Control+d');
+  await page.evaluate(() => {
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true, isComposing: true }),
+    );
+  });
+  assert.equal((await activeText(page)).trim(), 'Save to Knowledge');
+
+  await page.keyboard.press('Tab');
+  await msgMenu.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Open message menu');
   assert.deepEqual(errors, []);
 });

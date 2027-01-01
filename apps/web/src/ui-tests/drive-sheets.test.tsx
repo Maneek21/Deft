@@ -603,7 +603,7 @@ test('the small parts: touch targets, busy buttons, progress marks, plain lines,
 test("the delete question's Cancel has an edge, and New folder and Upload take the row's one button form", () => {
   assert.match(read('components/drive/drive-table.tsx'), /onClick=\{onClose\} disabled=\{busy\} className="deft-btn deft-btn-secondary">Cancel</);
   const page = read('app/(app)/drive/[driveId]/page.tsx');
-  assert.match(page, /aria-label="New folder"[\s\S]{0,200}className="deft-btn deft-btn-secondary deft-control-md px-3"/);
+  assert.match(page, /<button\b[^<]*\baria-label="New folder"[^<]*\bclassName="deft-btn deft-btn-secondary deft-control-md px-3"/);
   assert.match(renderToStaticMarkup(createElement(DriveUploadButton, { onFiles: () => {} })), /class="deft-btn deft-btn-secondary deft-control-md px-3"/);
 });
 
