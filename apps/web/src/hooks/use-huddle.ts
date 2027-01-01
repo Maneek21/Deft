@@ -337,11 +337,13 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
 
     peer.on('stream', (remoteStream) => {
       if (peersRef.current.get(targetUserId) !== peer) return;
-      const audio = new Audio();
-      audio.srcObject = remoteStream;
-      audio.autoplay = true;
-      audio.play().catch((err) => console.warn('Audio autoplay blocked:', err));
-      (peer as any)._audioEl = audio;
+      // Keep one player per peer. A separate camera stream must not displace their microphone.
+      const audio: HTMLAudioElement = (peer as any)._audioEl ??= new Audio();
+      if (audio.srcObject !== remoteStream && (!audio.srcObject || remoteStream.getAudioTracks().length > 0)) {
+        audio.srcObject = remoteStream;
+        audio.autoplay = true;
+        audio.play().catch((err) => console.warn('Audio autoplay blocked:', err));
+      }
       watchRemoteStream(targetUserId, remoteStream);
     });
 

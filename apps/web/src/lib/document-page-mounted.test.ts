@@ -32,7 +32,7 @@ import { tapSize } from '../../test/mounted/tap-area';
 //   cached stays on screen (rule C4).
 // - An editor uploads images through POST /api/upload?document_id= (toolbar
 //   and paste); a viewer has no upload control.
-// - A new image a viewer gets 404 for shows "Image is loading" and appears
+// - A new image a viewer gets 404 for shows "Image unavailable. Retrying…" and appears
 //   once the document updates and the file answers; changes every 300 ms
 //   never make it fetch more often than its backoff steps allow.
 // - While the workspace is paused the title can't be edited; the share
@@ -907,7 +907,7 @@ test('mounted: an editor uploads images with POST /api/upload?document_id= from 
   }
 });
 
-test('mounted: a new image that answers 404 shows "Image is loading", then appears when the document updates and the file answers', async () => {
+test('mounted: a new image that answers 404 shows "Image unavailable. Retrying…", then appears when the document updates and the file answers', async () => {
   const browser = await launch();
   try {
     const { doc, fragment } = serverDoc('Spec with a fresh chart', 'f-new');
@@ -919,7 +919,7 @@ test('mounted: a new image that answers 404 shows "Image is loading", then appea
       file: () => { fetches.push(ready ? 200 : 404); return ready ? { status: 200, bytes: PNG } : { status: 404, body: { error: 'File not found', code: 'NOT_FOUND' } }; },
       ready: 'Spec with a fresh chart',
     });
-    await tab.getByText('Image is loading').waitFor();
+    await tab.getByText('Image unavailable. Retrying…').waitFor();
     assert.equal(await tab.getByText('Image not available').count(), 0, 'a 404 is not taken as broken at once');
     // The store confirms the image; the next change to the document brings the retry.
     ready = true;
@@ -930,7 +930,7 @@ test('mounted: a new image that answers 404 shows "Image is loading", then appea
     fragment.insert(fragment.length, [later]);
     await tab.getByText('A later edit').waitFor();
     await tab.locator('[data-document-image] img').waitFor({ timeout: 2500 });
-    assert.equal(await tab.getByText('Image is loading').count(), 0);
+    assert.equal(await tab.getByText('Image unavailable. Retrying…').count(), 0);
     assert.ok(fetches[0] === 404 && fetches[fetches.length - 1] === 200, `fetches: ${fetches.join(', ')}`);
     assert.deepEqual(errors, []);
     await tab.close();
@@ -950,7 +950,7 @@ test('mounted: document changes every 300 ms while a new image keeps answering 4
       file: () => { requests.push(Date.now()); return { status: 404, body: { error: 'File not found', code: 'NOT_FOUND' } }; },
       ready: 'Spec with a chart nobody can load yet',
     });
-    await tab.getByText('Image is loading').waitFor();
+    await tab.getByText('Image unavailable. Retrying…').waitFor();
     // Someone types: a change every 300 ms for about 6.6 s, each one reaching the viewer.
     for (let i = 0; i < 22; i += 1) {
       yTexts[0]!.insert(yTexts[0]!.length, '.');
@@ -966,7 +966,7 @@ test('mounted: document changes every 300 ms while a new image keeps answering 4
     // A change brings a retry forward once its step has passed: the second came at the first step, before the 3 s timer.
     assert.ok(gaps[0]! < 2_800, `the second request came after ${gaps[0]} ms`);
     assert.equal(await tab.getByText('Image not available').count(), 0, 'still waiting within the 90 s');
-    await tab.getByText('Image is loading').waitFor();
+    await tab.getByText('Image unavailable. Retrying…').waitFor();
     assert.deepEqual(errors, []);
     await tab.close();
   } finally {
@@ -981,7 +981,7 @@ const CLOCK_START = new Date('2026-11-27T09:00:00Z');
  * Opens the page with the browser clock installed (Playwright fakes Date and
  * timers) at CLOCK_START before navigating; time flows while the page loads.
  * The page notes, in fake time, when the first image request answered 404.
- * Once "Image is loading" shows, the clock is paused a little ahead of the
+ * Once "Image unavailable. Retrying…" shows, the clock is paused a little ahead of the
  * page's current fake time, read inside the page (never at a time that may
  * already have passed, however slow the runner). From then on time moves only
  * through `advance(until)`, which runs the fake clock a second at a time to
@@ -1034,7 +1034,7 @@ async function openWithClock(browser: any, text: string) {
     ready: text,
   });
   const { tab } = opened;
-  await tab.getByText('Image is loading').waitFor();
+  await tab.locator('[data-document-image] [role="status"]').filter({ hasText: /Image/ }).waitFor();
   // Pause ahead of the page's own clock; if the runner was slower than the lead, read the clock again and lead further.
   for (let lead = 250; ; lead *= 2) {
     const now = await tab.evaluate(() => Date.now());
@@ -1068,11 +1068,11 @@ test('mounted: a document change at 89 s doesn\'t keep a missing image waiting p
     await advance(89_000);
     await tab.evaluate(() => window.dispatchEvent(new CustomEvent('deft:document-updated', { detail: { id: 'doc1' } })));
     await advance(89_500);
-    assert.equal(await tab.getByText('Image is loading').count(), 1, 'still waiting just before the bound');
+    assert.equal(await tab.getByText('Image unavailable. Retrying…').count(), 1, 'still waiting just before the bound');
     const beforeBound = requests();
     await advance(91_000);
     await tab.getByText('Image not available').waitFor({ timeout: 2_000 });
-    assert.equal(await tab.getByText('Image is loading').count(), 0);
+    assert.equal(await tab.getByText('Image unavailable. Retrying…').count(), 0);
     await advance(150_000);
     assert.equal(requests(), beforeBound, `no request after 89.5 s (${requests() - beforeBound} more)`);
     assert.deepEqual(errors, []);
@@ -1086,8 +1086,10 @@ test('mounted: with no document changes, a missing image is given up on by 90 s 
   const browser = await launch();
   try {
     const { tab, context, errors, advance, requests } = await openWithClock(browser, 'Spec with a quiet missing chart');
+    await advance(6_000);
+    assert.equal(await tab.getByRole('status', { name: 'Image unavailable. Retrying…' }).count(), 1);
     await advance(89_500);
-    assert.equal(await tab.getByText('Image is loading').count(), 1, 'still waiting just before the bound');
+    assert.equal(await tab.getByText('Image unavailable. Retrying…').count(), 1, 'still waiting just before the bound');
     const beforeBound = requests();
     assert.ok(beforeBound >= 2, `it did try again meanwhile (${beforeBound} requests)`);
     await advance(90_500);
@@ -6746,6 +6748,10 @@ test('mounted: Present keeps closed and untitled fold-outs collapsed on slides a
       const dialog = tab.getByRole('dialog', { name: 'Presentation' });
       await dialog.waitFor({ timeout: 5_000 });
 
+      const checkFoldOut = async (label: string, state: RegExp) => {
+        const summary = dialog.getByText(label, { exact: true }).locator('..');
+        assert.match(await summary.ariaSnapshot(), state);
+      };
       // Slide 1: closed, default-closed, untitled-closed, and open fold-out with nested closed fold-out.
       await dialog.getByText('Visible open brief text').waitFor({ timeout: 3_000 });
       await dialog.getByText('99.9%').waitFor({ timeout: 3_000 });
@@ -6781,6 +6787,8 @@ test('mounted: Present keeps closed and untitled fold-outs collapsed on slides a
         { marker: '\u25B8', title: 'Nested closed backup', hasBody: false },
       ], `${width}: Slide 1 renders closed toggles with ▸ only and open toggle with ▾ + nested closed toggle`);
 
+      await checkFoldOut('Open rollout brief', /Expanded/);
+      await checkFoldOut('Nested closed backup', /Collapsed/);
       const slide1Alts = await dialog.evaluate((dlg: HTMLElement) => Array.from(dlg.querySelectorAll('img')).map((img) => img.getAttribute('alt') ?? ''));
       assert.deepEqual(slide1Alts, ['Open slide diagram', 'Open slide chart'], `${width}: Slide 1 renders only open fold-out images`);
 
@@ -6813,6 +6821,8 @@ test('mounted: Present keeps closed and untitled fold-outs collapsed on slides a
         );
       }, undefined, { timeout: 5_000 });
 
+      await checkFoldOut('Cell open checklist', /Expanded/);
+      await checkFoldOut('Cell nested closed', /Collapsed/);
       const tableToggles = await dialog.locator('table').evaluate((table: HTMLTableElement) => (
         Array.from(table.querySelectorAll('div'))
           .filter((div) => {

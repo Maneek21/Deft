@@ -8,7 +8,8 @@ import { hasReservedPrivateDeftyMetadata, isPrivateDeftySpace, privateDeftySpace
 import { deftyConversationAudience, peopleVisibleToAudience, roomReadableByAudience } from '../lib/defty-audience.js';
 import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardError } from '../lib/native-chat-forward.js';
 import { z } from 'zod';
-import { eq, and, or, desc, lt, lte, gt, ne, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
+import { postgresTextSchema } from '../lib/input-text.js';
+import { eq, and, or, asc, desc, lt, ne, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { againAfterDeadlock } from '../lib/deadlock.js';
 import { avatarColumn, avatarFor, avatarInRows, withAvatars } from '../lib/avatar-address.js';
@@ -51,7 +52,7 @@ export { storeLinkPreviews } from '../lib/announce-chat-message.js';
 export const messageRoutes = new Hono();
 
 const sendMessageSchema = z.object({
-  content: z.string().min(1),
+  content: postgresTextSchema.min(1),
   parent_id: z.string().optional(),
   file_ids: z.array(z.string().min(1)).max(MAX_MESSAGE_ATTACHMENTS).optional(),
   /** Documents posted with the message (F13): at most five, each one the poster can open. */
@@ -298,13 +299,21 @@ messageRoutes.get('/:spaceId', async (c) => {
 
     // "around" mode: fetch messages around a specific message ID
     if (around) {
-      const [targetMsg] = await db.select({ created_at: messages.created_at })
+      const [targetMsg] = await db.select({ id: messages.id })
         .from(messages)
         .where(and(eq(messages.id, around), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNotHiddenMessageSql(messages.metadata)))
         .limit(1);
       if (!targetMsg) {
         return c.json({ messages: [], next_cursor: null });
       }
+      const aroundScope = and(
+        eq(messages.space_id, spaceId),
+        eq(messages.org_id, user.org_id),
+        isNull(messages.parent_id),
+      );
+      const targetRow = sql`(
+        SELECT target_row.created_at, target_row.id FROM messages AS target_row
+        WHERE target_row.id = ${targetMsg.id} AND target_row.space_id = ${spaceId} AND target_row.org_id = ${user.org_id})`;
       const [before, after] = await Promise.all([
         db.select({
           id: messages.id, content: messages.content, space_id: messages.space_id,
@@ -314,8 +323,8 @@ messageRoutes.get('/:spaceId', async (c) => {
           user_timezone: users.timezone,
           user_kind: users.kind,
         }).from(messages).innerJoin(users, eq(messages.user_id, users.id))
-          .where(and(eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNull(messages.parent_id), lte(messages.created_at, targetMsg.created_at)))
-          .orderBy(desc(messages.created_at)).limit(25),
+          .where(and(aroundScope, sql`(${messages.created_at}, ${messages.id}) <= ${targetRow}`))
+          .orderBy(desc(messages.created_at), desc(messages.id)).limit(25),
         db.select({
           id: messages.id, content: messages.content, space_id: messages.space_id,
           user_id: messages.user_id, parent_id: messages.parent_id, is_pinned: messages.is_pinned,
@@ -324,8 +333,8 @@ messageRoutes.get('/:spaceId', async (c) => {
           user_timezone: users.timezone,
           user_kind: users.kind,
         }).from(messages).innerJoin(users, eq(messages.user_id, users.id))
-          .where(and(eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNull(messages.parent_id), gt(messages.created_at, targetMsg.created_at)))
-          .orderBy(messages.created_at).limit(25),
+          .where(and(aroundScope, sql`(${messages.created_at}, ${messages.id}) > ${targetRow}`))
+          .orderBy(asc(messages.created_at), asc(messages.id)).limit(25),
       ]);
       const combined = [...before.reverse(), ...after];
       // Deduplicate
@@ -726,7 +735,7 @@ messageRoutes.patch('/:id', async (c) => {
   const messageId = c.req.param('id');
   const body = await c.req.json();
   if (isMessageTooLong(body?.content)) return c.json(MESSAGE_TOO_LONG_RESPONSE, 400);
-  const edit = z.object({ content: z.string().min(1).max(MAX_MESSAGE_CONTENT_LENGTH) }).safeParse(body);
+  const edit = z.object({ content: postgresTextSchema.min(1).max(MAX_MESSAGE_CONTENT_LENGTH) }).safeParse(body);
   if (!edit.success) return c.json({ error: 'Valid message content required', code: 'VALIDATION_ERROR' }, 400);
   const { content } = edit.data;
   if (nativeMentionsEnabled()) {
@@ -830,7 +839,7 @@ messageRoutes.post('/:id/reactions', async (c) => {
     const body = await c.req.json();
     const { emoji } = body;
 
-    if (!emoji || typeof emoji !== 'string') {
+    if (!emoji || !postgresTextSchema.safeParse(emoji).success) {
       return c.json({ error: 'Emoji required', code: 'VALIDATION_ERROR' }, 400);
     }
 

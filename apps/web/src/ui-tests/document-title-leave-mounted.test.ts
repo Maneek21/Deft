@@ -510,6 +510,9 @@ async function delayedFirstSave(reopen: boolean) {
       await sent;
       await tab.goForward();
       await field.waitFor();
+      assert.equal(await field.inputValue(), 'First save', 'Forward shows the title before the save answers');
+      await field.click();
+      await field.blur();
     } else {
       await field.blur();
       await sent;
@@ -539,6 +542,43 @@ async function delayedFirstSave(reopen: boolean) {
     await context.close();
   }
 }
+
+test('document title: Forward warns when the pending rename fails and allows a retry', async () => {
+  const doc: DocRecord = { id: 'doc-1', kind: 'document', title: 'Original', role: 'edit', live: true, driveId: 'd1' };
+  const { context, tab, navigateTo, waitForPatchResponse } = await openHarness({ 'doc-1': doc });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await navigateTo(doc.id);
+    const field = tab.getByRole('textbox', { name: 'Document title' });
+    await field.fill('My rename');
+    let first = true;
+    await tab.route('**/api/documents/doc-1', async (route: any) => {
+      if (first && route.request().method() === 'PATCH') {
+        first = false;
+        await gate;
+        return route.fulfill({ status: 400, json: { error: 'Rename refused', code: 'VALIDATION_ERROR' } });
+      }
+      return route.fallback();
+    });
+    const sent = tab.waitForRequest((req: any) => req.method() === 'PATCH');
+    await tab.goBack();
+    await tab.getByTestId('drive-page').waitFor();
+    await sent;
+    await tab.goForward();
+    assert.equal(await field.inputValue(), 'My rename');
+    release();
+    await tab.getByText(/Rename refused/).waitFor();
+    const saved = waitForPatchResponse(doc.id, 'My rename');
+    await field.click();
+    await field.blur();
+    await saved;
+    assert.equal(doc.title, 'My rename');
+  } finally {
+    release();
+    await context.close();
+  }
+});
 
 test('document title: genuinely external server rename still updates the field and clears local draft', async () => {
   const docs: Record<string, DocRecord> = {

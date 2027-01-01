@@ -450,6 +450,8 @@ type QueuedTitleWrite = {
 type TitleWriteLane = {
   seq: number;
   latestTitle: string;
+  failure?: string;
+  onReopenedFailure?: (message: string) => void;
   inFlight: boolean;
   queued: QueuedTitleWrite | null;
 };
@@ -479,6 +481,11 @@ function runTitleWrite(laneKey: string, lane: TitleWriteLane, entry: QueuedTitle
     } else {
       lane.inFlight = false;
       titleWriteLanes.delete(laneKey);
+    }
+    if (isLatest && !outcome.ok && getActiveSessionCacheScope() === entry.target.scope) {
+      // The reopened page may have rendered but not yet registered its warning.
+      lane.failure = outcome.refusal.message;
+      lane.onReopenedFailure?.(lane.failure);
     }
     entry.onSettled(
       outcome.ok ? { ok: true } : { ok: false, message: outcome.refusal.message },
@@ -597,12 +604,27 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+  // Keep the save observed on return, even if it settles before this page's effects run.
+  const reopenedLane = useMemo(() => scope ? titleWriteLanes.get(`${scope}\u0000${documentId}`) : undefined, [scope, documentId]);
   useEffect(() => {
     currentTargetRef.current = { scope: scope ?? null, documentId };
-    // Back may have started a save that is still pending when Forward reopens this page.
-    const pending = scope ? titleWriteLanes.get(`${scope}\u0000${documentId}`) : undefined;
+    const pending = reopenedLane;
     lastOwnSavedRef.current = scope && pending ? { scope, documentId, title: pending.latestTitle } : null;
-  }, [scope, documentId]);
+    committedTitleRef.current = lastOwnSavedRef.current;
+    if (!pending) return;
+    const observed = pending.seq;
+    const warn = (text: string) => {
+      if (pending.seq !== observed) return; // A newer edit has its own completion handler.
+      lastOwnSavedRef.current = null;
+      committedTitleRef.current = null;
+      setMessage({ tone: 'warn', text });
+    };
+    if (pending.failure !== undefined) return warn(pending.failure);
+    pending.onReopenedFailure = warn;
+    return () => {
+      if (pending.onReopenedFailure === warn) delete pending.onReopenedFailure;
+    };
+  }, [scope, documentId, reopenedLane]);
   const moreActionsRef = useRef<HTMLButtonElement>(null);
   const [presentation, setPresentation] = useState<{ key: string; slides: Slide[]; startedAt: number } | null>(null);
   const loseAccess = useCallback(() => {
@@ -1089,6 +1111,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   const notice = status ? collabNotice(status, everLive, editable, keepsUnsaved) : null;
   const encodedId = encodeURIComponent(documentId);
 
+  const pendingRename = titleEditable ? titleWriteLanes.get(`${scope}\u0000${documentId}`) : undefined;
+  const fieldTitle = pendingRename?.latestTitle ?? document.title;
   const currentCommittedTitle = () =>
     committedTitleRef.current
     && committedTitleRef.current.scope === scope
@@ -1330,7 +1354,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <TitleField
                   documentId={documentId}
-                  title={document.title}
+                  title={fieldTitle}
                   editable={titleEditable}
                   syncValue={titleSync?.documentId === documentId ? titleSync : null}
                   onDraftChange={handleTitleDraft}
@@ -1358,7 +1382,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               <div ref={setTitleElement}>
                 <TitleField
                   documentId={documentId}
-                  title={document.title}
+                  title={fieldTitle}
                   editable={titleEditable}
                   syncValue={titleSync?.documentId === documentId ? titleSync : null}
                   onDraftChange={handleTitleDraft}
