@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { awaitsInvitationSql } from '../../../account-sign-in.js';
 import { db } from '../../../db.js';
 import { z } from 'zod';
 import { NativeMentionSourceSchema, nativeMentionToken } from '@deft/shared';
@@ -247,7 +248,9 @@ export async function humanTeamWorkload(args: { days?: number }, ctx: HumanToolC
   // A guest sees the workload of the people who share a space with them only.
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const people = await db.execute(sql`
-    SELECT u.id, u.name
+    SELECT u.id, u.name, (u.kind = 'human' AND ${awaitsInvitationSql({
+      password_hash: sql`u.password_hash`, email_verified: sql`u.email_verified`,
+    })}) AS pending
     FROM users u
     JOIN org_members om ON om.user_id = u.id AND om.org_id = ${ctx.org_id} AND om.is_active = true
     WHERE u.is_agent = false
@@ -257,7 +260,8 @@ export async function humanTeamWorkload(args: { days?: number }, ctx: HumanToolC
   const counted = await workloadByPerson(ctx.org_id, {
     readable: [visibleTaskCondition(ctx.user_id, ctx.org_id)], days: await workloadDays(ctx.org_id), finishedDays: days,
   });
-  const workload = ((people as any).rows as Array<{ id: string; name: string }>).map(({ id, name }) => {
+  const rows = people.rows as Array<{ id: string; name: string; pending: boolean }>;
+  const workload = rows.filter(({ id, pending }) => !pending || counted.get(id)?.open).map(({ id, name }) => {
     const own = counted.get(id);
     return { user_id: id, name, open_tasks: own?.open ?? 0, overdue: own?.overdue ?? 0, due_this_week: own?.due_this_week ?? 0, done: own?.done ?? 0 };
   }).sort((a, b) => b.open_tasks - a.open_tasks).slice(0, 50);

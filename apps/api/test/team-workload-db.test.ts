@@ -315,3 +315,40 @@ test('a personal AI app\'s team_workload has the same numbers', async () => {
   const guestAnswer = await ask(guest, {});
   assert.deepEqual(guestAnswer.workload.map((person: { user_id: string }) => person.user_id), [guest], 'a guest sees the people they share a space with');
 });
+
+test('an invitation appears on Team and in personal workload only with visible open work', async () => {
+  // The guest starts with completed tasks only.
+  const snapshot = async (viewer: 'owner' | 'admin') => {
+    const person = of(await card(viewer), guest);
+    const result = payload(await humanTeamWorkload({}, {
+      org_id: org, user_id: PEOPLE[viewer], role: 'member', scopes: ['read:tasks'],
+    } as never) as never);
+    const row = result.workload.find((entry: { user_id: string }) => entry.user_id === guest);
+    if (person) assert.ok(!('pending' in person));
+    if (row) assert.ok(!('pending' in row));
+    return [person?.active, row?.open_tasks];
+  };
+  const absent = [undefined, undefined];
+  const added: string[] = [];
+  try {
+    await c.query('UPDATE users SET email_verified = false, password_hash = NULL WHERE id = $1', [guest]);
+    assert.deepEqual(await snapshot('owner'), absent);
+    added.push(await task({ title: 'private', to: guest, restricted: true }));
+    assert.deepEqual(await snapshot('owner'), absent);
+    assert.deepEqual(await snapshot('admin'), [1, 1], 'only the creator here can see that assignment');
+
+    await c.query("UPDATE users SET password_hash = '' WHERE id = $1", [guest]);
+    assert.deepEqual(await snapshot('owner'), absent);
+    added.push(await task({ title: 'shared backlog', to: member, also: [guest], status: 'backlog' }));
+    assert.deepEqual(await snapshot('owner'), [0, 1], 'backlog is open but not active');
+    await c.query("UPDATE tasks SET status = 'cancelled' WHERE id = ANY($1)", [added]);
+    assert.deepEqual(await snapshot('owner'), absent);
+    await c.query("UPDATE users SET password_hash = 'set' WHERE id = $1", [guest]);
+    assert.deepEqual(await snapshot('owner'), [0, 0]);
+    await c.query('UPDATE users SET email_verified = true, password_hash = NULL WHERE id = $1', [guest]);
+    assert.deepEqual(await snapshot('owner'), [0, 0]);
+  } finally {
+    await c.query('UPDATE users SET email_verified = true, password_hash = NULL WHERE id = $1', [guest]);
+    await c.query('DELETE FROM tasks WHERE id = ANY($1)', [added]);
+  }
+});

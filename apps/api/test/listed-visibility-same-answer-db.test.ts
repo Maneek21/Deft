@@ -362,7 +362,10 @@ test('the projects list, Home and a team count the tasks the rule per row allows
     const counted = await db.execute(sql`SELECT p.id, p.is_archived,
         (SELECT count(*)::int FROM tasks t WHERE t.project_id = p.id AND t.is_deleted = false AND ${taskPerRow(reader, 't')}) AS total,
         (SELECT count(*)::int FROM tasks t WHERE t.project_id = p.id AND t.is_deleted = false AND t.status = 'done' AND ${taskPerRow(reader, 't')}) AS done,
-        (SELECT count(*)::int FROM tasks t WHERE t.project_id = p.id AND t.is_deleted = false AND t.assignee_id = ${reader}) AS mine
+        (SELECT count(*)::int FROM tasks t WHERE t.project_id = p.id AND t.is_deleted = false AND ${taskPerRow(reader, 't')}
+          AND (t.assignee_id = ${reader} OR EXISTS (
+            SELECT 1 FROM task_assignees ta WHERE ta.task_id = t.id AND ta.user_id = ${reader}
+          ))) AS mine
       FROM projects p WHERE p.org_id = ${org} AND p.is_deleted = false AND ${projectPerRow(reader, 'p')}`);
     const wanted = (counted.rows as Array<{ id: string; is_archived: boolean; total: number; done: number; mine: number }>).sort((a, b) => a.id.localeCompare(b.id));
     const byId = (rows: Array<{ id: string }>) => [...rows].sort((a, b) => a.id.localeCompare(b.id));

@@ -18,6 +18,7 @@ import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibilit
 import { withMeetingChannels } from '../lib/meeting-link.js';
 import { calendarDayInZone, dueDaySql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { toldTaskActivitySql, toldTaskActivityValueSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { assignedToUserSql } from '../lib/my-tasks.js';
 import { withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { projectOrder } from '../lib/project-order.js';
@@ -304,14 +305,13 @@ dashboardRoutes.get('/', async (c) => {
           .orderBy(...projectOrder);
         if (myProjects.length > 0) widen();
 
-        // One statement for all of them, over the tasks this person may see. Their own (mine) are always among those:
-        // a task's assignee may see it (lib/task-visibility.ts).
+        // Count visible tasks once per project, including shared assignments in My Tasks.
         const counts = myProjects.length > 0
           ? await db.select({
               project_id: tasks.project_id,
               total: sql<number>`count(*)::int`,
               done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
-              mine: sql<number>`(count(*) filter (where ${tasks.assignee_id} = ${user.id}))::int`,
+              mine: sql<number>`(count(*) filter (where ${assignedToUserSql(user.id)}))::int`,
             })
               .from(tasks)
               .where(and(

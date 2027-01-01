@@ -1,7 +1,7 @@
 // Routes: Manager tools — 1:1 prep, team health, manager settings
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { DrizzleQueryError, eq, and, desc, sql } from 'drizzle-orm';
+import { DrizzleQueryError, eq, and, desc, exists, inArray, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import {
   oneonePreps,
@@ -120,13 +120,24 @@ managerRoutes.post('/oneone-prep', async (c) => {
   }
 });
 
+// Stored notes belong to their author while they manage this workspace.
+// On a write, wait for any pending role change and hold the membership through the update.
+function ownManagerPreps(user: { id: string; org_id: string }, writing = false) {
+  const membership = db.select({ id: orgMembers.id }).from(orgMembers).where(and(
+    eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id),
+    eq(orgMembers.is_active, true), inArray(orgMembers.role, ['owner', 'admin']),
+  ));
+  return and(
+    eq(oneonePreps.org_id, user.org_id),
+    eq(oneonePreps.manager_id, user.id),
+    exists(writing ? membership.for('share') : membership),
+  );
+}
+
 // GET /api/manager/oneone-preps — list preps for current user as manager
 managerRoutes.get('/oneone-preps', async (c) => {
   try {
     const user = c.get('user');
-    // A guest is no one's manager (POST above): preps made before they became
-    // a guest hold workspace task titles they may no longer see.
-    if ((await peopleViewer(user.org_id, user.id)).guest) return c.json({ preps: [] });
 
     const prepRows = await db
       .select({
@@ -143,12 +154,7 @@ managerRoutes.get('/oneone-preps', async (c) => {
       })
       .from(oneonePreps)
       .leftJoin(users, eq(oneonePreps.report_id, users.id))
-      .where(
-        and(
-          eq(oneonePreps.org_id, user.org_id),
-          eq(oneonePreps.manager_id, user.id),
-        ),
-      )
+      .where(ownManagerPreps(user))
       .orderBy(desc(oneonePreps.created_at))
       .limit(50);
 
@@ -170,21 +176,11 @@ managerRoutes.patch('/oneone-preps/:id', async (c) => {
   try {
     const user = c.get('user');
     const prepId = c.req.param('id');
-    if ((await peopleViewer(user.org_id, user.id)).guest) {
-      return c.json({ error: 'Prep not found', code: 'NOT_FOUND' }, 404);
-    }
 
-    // Verify ownership
     const [existing] = await db
       .select()
       .from(oneonePreps)
-      .where(
-        and(
-          eq(oneonePreps.id, prepId),
-          eq(oneonePreps.manager_id, user.id),
-          eq(oneonePreps.org_id, user.org_id),
-        ),
-      )
+      .where(and(eq(oneonePreps.id, prepId), ownManagerPreps(user)))
       .limit(1);
 
     if (!existing) {
@@ -214,13 +210,7 @@ managerRoutes.patch('/oneone-preps/:id', async (c) => {
     const [updated] = await db
       .update(oneonePreps)
       .set(updateData)
-      .where(
-        and(
-          eq(oneonePreps.id, prepId),
-          eq(oneonePreps.manager_id, user.id),
-          eq(oneonePreps.org_id, user.org_id),
-        ),
-      )
+      .where(and(eq(oneonePreps.id, prepId), ownManagerPreps(user, true)))
       .returning();
 
     if (!updated) {
