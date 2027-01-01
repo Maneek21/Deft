@@ -2506,3 +2506,83 @@ test('tool server page omits name_is_original when cached tool has no originalNa
   assert.deepEqual(page.calls.filter((call) => call.method === 'PUT').map((call) => call.path), ['/api/mcp-connections/c1/tools/mcp__zapier__search_issues']);
   assert.deepEqual(bodies(page, 'PUT'), [{ is_disabled: false }]);
 });
+
+test('tool server refreshes ambiguous names and keeps the choice pending until confirmed', async () => {
+  for (const choice of ['enable', 'approval']) {
+    const name = 'mcp__zapier__search_issues';
+    let refreshes = 0;
+    let saved = false;
+    const page = await show(INTEGRATIONS, {
+      api: (method, at) => {
+        if (method === 'POST' && at === '/api/mcp-connections/c1/refresh-tools') {
+          refreshes += 1;
+          return { body: { success: true } };
+        }
+        if (method === 'PUT') {
+          if (!refreshes) return { status: 409, body: {
+            code: 'AMBIGUOUS_TOOL_NAME', error: 'Refresh the list of tools and choose again.',
+          } };
+          saved = true;
+          return { body: {} };
+        }
+        const row = server({
+          tools_cache: refreshes
+            ? [{ name, originalName: 'search_issues' }, { name: 'mcp__zapier__' + name, originalName: name }]
+            : [{ name }],
+          tool_overrides: [{ id: 'ov', tool_name: 'search_issues', is_disabled: !(saved && choice === 'enable'),
+            trust_tier_override: saved && choice === 'approval' ? 'full' : 'quick' }],
+        });
+        if (at === '/api/mcp-connections') return { body: [row] };
+        if (at === '/api/mcp-connections/c1') return { body: row };
+        return undefined;
+      },
+    });
+    await page.click(/^Zapier MCP/);
+    const toggle = () => page.document.querySelector(`[role="switch"][aria-label="${name}"]`) as any;
+    const tier = () => page.document.querySelector(`select[aria-label="Approval for ${name}"]`) as any;
+    await page.until('legacy settings', () => toggle() && tier());
+    if (choice === 'enable') toggle().click();
+    else choose(page, tier(), 'full');
+    await page.until('refresh and confirmation', () => page.text().includes('Apply choice'));
+    assert.equal(refreshes, 1);
+    assert.equal(bodies(page, 'PUT').length, 1);
+    assert.equal(toggle().getAttribute('aria-checked'), 'false');
+    assert.equal(tier().value, 'quick');
+    assert.ok(page.text().includes(choice === 'enable' ? 'Enable' : 'Full-review'));
+    await page.click('Apply choice');
+    await page.until('confirmed choice saved', () => saved && !page.text().includes('Apply choice'));
+    const puts = page.calls.filter((call) => call.method === 'PUT');
+    assert.deepEqual(puts.map(call => call.path), [
+      '/api/mcp-connections/c1/tools/' + name, '/api/mcp-connections/c1/tools/search_issues',
+    ]);
+    assert.deepEqual(bodies(page, 'PUT')[1], choice === 'enable'
+      ? { name_is_original: true, is_disabled: false }
+      : { name_is_original: true, trust_tier_override: 'full' });
+  }
+});
+
+test('tool server never reapplies a pending choice to a similarly named replacement', async () => {
+  const name = 'mcp__zapier__search_issues';
+  let refreshed = false;
+  const page = await show(INTEGRATIONS, {
+    api: (method, at) => {
+      if (method === 'PUT') return { status: 409, body: { code: 'AMBIGUOUS_TOOL_NAME' } };
+      if (method === 'POST' && at.endsWith('/refresh-tools')) {
+        refreshed = true;
+        return { body: { success: true } };
+      }
+      const row = server({ tools_cache: [refreshed ? { name: 'mcp__zapier__' + name, originalName: name } : { name }] });
+      if (at === '/api/mcp-connections') return { body: [row] };
+      if (at === '/api/mcp-connections/c1') return { body: row };
+      return undefined;
+    },
+  });
+  await page.click(/^Zapier MCP/);
+  const toggle = await page.until('legacy switch', () => page.document.querySelector(`[role="switch"][aria-label="${name}"]`));
+  (toggle as HTMLElement).click();
+  await page.until('choice kept for manual review', () => page.text().includes('Refresh the list of tools and choose again.'));
+  assert.ok(refreshed);
+  assert.ok(page.text().includes('Disable'));
+  assert.ok(!page.text().includes('Apply choice'));
+  assert.equal(bodies(page, 'PUT').length, 1);
+});

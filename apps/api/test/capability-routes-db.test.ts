@@ -1303,6 +1303,26 @@ test('older unmarked prefixed writes refuse when cache is empty or stale instead
   assert.equal((await missingToolRes.json() as { code: string }).code, 'AMBIGUOUS_TOOL_NAME');
   assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'tool', employeeId)).reason, 'operation_unavailable');
 
+  // A stale list can know only the plain sibling. An old request must not
+  // enable it or alter its approval, even when both fields are sent together.
+  await db.update(mcpConnections)
+    .set({ tools_cache: [{ name: own, originalName: 'tool' }] as any })
+    .where(eq(mcpConnections.id, connId));
+  for (const update of [
+    { is_disabled: false }, { trust_tier_override: 'auto' },
+    { is_disabled: true, trust_tier_override: 'auto' },
+  ]) {
+    const refused = await jsonRequest(`/api/mcp-connections/${connId}/tools/${own}`, 'PUT', update);
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await refused.json(), {
+      code: 'AMBIGUOUS_TOOL_NAME', error: 'Refresh the list of tools and choose again.',
+    });
+  }
+  const unchanged = await db.select({
+    name: mcpToolOverrides.tool_name, off: mcpToolOverrides.is_disabled, tier: mcpToolOverrides.trust_tier_override,
+  }).from(mcpToolOverrides).where(eq(mcpToolOverrides.mcp_connection_id, connId));
+  assert.deepEqual(unchanged, [{ name: 'tool', off: true, tier: null }]);
+
   // Stale cache listing only plain tool while an override already exists for own: must refuse
   assert.equal((await jsonRequest(`/api/mcp-connections/${connId}/tools/${own}`, 'PUT', {
     name_is_original: true,
@@ -1338,4 +1358,46 @@ test('older unmarked prefixed writes refuse when cache is empty or stale instead
   const legacyRes = await jsonRequest(`/api/mcp-connections/${connId}/tools/mcp__${slug}__legacy_only`, 'PUT', { is_disabled: true });
   assert.equal(legacyRes.status, 201);
   assert.equal((await legacyRes.json() as { tool_name: string }).tool_name, 'legacy_only');
+});
+
+test('whole connection saves require exact names for ambiguous lists and refuse the whole change', async (t) => {
+  const name = `List tools ${process.pid}`;
+  const slug = `list-tools-${process.pid}`;
+  const own = `mcp__${slug}__tool`;
+  const request = { name, server_url: 'https://list-tools.example.test/mcp' };
+  const list = ['other', own];
+  const expected = { code: 'AMBIGUOUS_TOOL_NAME', error: 'Refresh the list of tools and choose again.' };
+  const where = and(eq(mcpConnections.org_id, ORG_ID), eq(mcpConnections.slug, slug));
+  t.after(async () => { await db.delete(mcpConnections).where(where); });
+  const refused = await jsonRequest('/api/mcp-connections', 'POST', { ...request, enabled_tools: list });
+  assert.equal(refused.status, 409);
+  assert.deepEqual(await refused.json(), expected);
+  assert.equal((await db.select({ id: mcpConnections.id }).from(mcpConnections).where(where)).length, 0);
+
+  const create = await jsonRequest('/api/mcp-connections', 'POST', {
+    ...request, enabled_tools: list, enabled_tools_are_original: true,
+  });
+  assert.equal(create.status, 201);
+  const row = await create.json() as { id: string; enabled_tools: string[] };
+  const encoded = ['other', `mcp__${slug}__${own}`];
+  assert.deepEqual(row.enabled_tools, encoded);
+  const path = `/api/mcp-connections/${row.id}`;
+  const change = await jsonRequest(path, 'PUT', {
+    name: 'Unwanted rename', default_trust_tier: 'auto', is_active: false, enabled_tools: [own],
+  });
+  assert.equal(change.status, 409);
+  assert.deepEqual(await change.json(), expected);
+  const read = await db.select({
+    name: mcpConnections.name, tier: mcpConnections.default_trust_tier,
+    active: mcpConnections.is_active, list: mcpConnections.enabled_tools,
+  }).from(mcpConnections).where(where);
+  assert.deepEqual(read, [{ name, tier: 'full', active: true, list: encoded }]);
+  for (const plain of [['other', 'tool'], [], null]) {
+    const saved = await jsonRequest(path, 'PUT', { enabled_tools: plain });
+    assert.equal(saved.status, 200);
+    assert.deepEqual((await saved.json() as { enabled_tools: unknown }).enabled_tools, plain);
+  }
+  const exact = await jsonRequest(path, 'PUT', { enabled_tools: [own], enabled_tools_are_original: true });
+  assert.equal(exact.status, 200);
+  assert.deepEqual((await exact.json() as { enabled_tools: string[] }).enabled_tools, encoded.slice(1));
 });
