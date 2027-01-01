@@ -180,7 +180,8 @@ export async function ensureFallbackActionApprovers(
     .orderBy(asc(agentActions.id));
   if (preFiltered.length === 0) return;
 
-  // Lock `users` rows FOR KEY SHARE in sorted user id order before locking
+  // A concurrent demotion or removal must invalidate this snapshot. Lock
+  // the reviewer memberships and user IDs in order before locking
   // `agent_actions` FOR SHARE — matching member removal and
   // `syncApprovalToAttention` to avoid FK deadlocks.
   const result = await tx.execute(sql`
@@ -193,7 +194,7 @@ export async function ensureFallbackActionApprovers(
       AND u.is_agent = false
       AND u.kind = 'human'
     ORDER BY u.id
-    FOR KEY SHARE OF u
+    FOR KEY SHARE OF u FOR SHARE OF m
   `);
 
   const adminIds = (result.rows as Array<{ id: string }>).map((row) => row.id);

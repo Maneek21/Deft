@@ -761,3 +761,43 @@ test('boundary rules: eligibility, exclusions, existing assignments, and concurr
     );
   });
 });
+
+// Start the page snapshot first, then commit the competing change before
+// the page tries to assign anyone. A simultaneous Promise.all alone need
+// not overlap the two snapshots.
+test('a competing assignment or demotion after page selection is respected', { skip }, async (t) => {
+  const { withFallbackSnapshot, ensureFallbackActionApprovers } = await import('../src/lib/action-fallback-approvers.js');
+  const { readActionContentAnswers } = await import('../src/lib/action-content.js');
+  const { sql } = await import('drizzle-orm');
+  const owner = mainActor('owner');
+  for (const change of ['assignment', 'demotion'] as const) {
+    await t.test(change, async () => {
+      const id = await insertAction({ user_id: people.leaver.id, params: { title: 'Snapshot change' } });
+      let attempts = 0;
+      try {
+        const visible = await withFallbackSnapshot(async (tx) => {
+          await tx.execute(sql`SELECT id FROM agent_actions WHERE org_id = ${orgId} AND id = ${id}`);
+          if (++attempts === 1) {
+            if (change === 'assignment') {
+              await q(`INSERT INTO agent_action_approvers(id,org_id,action_id,user_id)
+                VALUES ($1,$2,$3,$4),($5,$2,$3,$6)`,
+              [randomUUID(), orgId, id, owner.id, randomUUID(), people.admin.id]);
+            } else {
+              await q("UPDATE org_members SET role='member' WHERE org_id=$1 AND user_id=$2", [orgId, people.admin.id]);
+            }
+          }
+          await ensureFallbackActionApprovers(owner, [id], tx);
+          return (await readActionContentAnswers(tx, owner, [id])).get(id)?.visible;
+        });
+        assert.equal(visible, true, 'first answer includes the request');
+        assert.deepEqual((await approversOf(id)).map((row) => row.user_id),
+          change === 'assignment' ? expectedAdminIds() : [owner.id]);
+        assert.ok(attempts > 1, 'transaction took a new snapshot');
+      } finally {
+        if (change === 'demotion') {
+          await q("UPDATE org_members SET role='admin' WHERE org_id=$1 AND user_id=$2", [orgId, people.admin.id]);
+        }
+      }
+    });
+  }
+});
