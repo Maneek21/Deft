@@ -17,7 +17,11 @@ import { createWebSession } from '../src/lib/web-sessions.js';
 import { ordinaryPoolUsage } from '../src/lib/db.js';
 import { issueScopedEmployeeMcpToken } from '../src/lib/mcp-token.js';
 import { _setPausedStartForTest } from '../src/lib/paused-start.js';
-import { exporting } from '../src/lib/task-csv-export.js';
+import { countStillReadableTasks, exporting } from '../src/lib/task-csv-export.js';
+import { and, eq, inArray } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { projects, tasks } from '@deft/db/schema';
+import { taskVisibilityConditions } from '../src/lib/task-table-sql.js';
 
 const HEADERS = ['Key', 'Title', 'Description', 'Status', 'Priority', 'Assignee', 'Other assignees', 'Start date', 'Due date',
   'Estimate', 'Labels', 'Project', 'Parent key', 'Created', 'Updated', 'Completed'];
@@ -646,6 +650,69 @@ test('a task export re-checks row access at the end and passes when access does 
        WHERE NOT EXISTS (SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2)`,
       [room, guest],
     );
+  }
+});
+
+test('the final export check agrees with the task table for every reader and task', async () => {
+  const reader = drizzle(c);
+  const guests = { noRoom: randomUUID(), named: randomUUID(), lead: randomUUID() };
+  await c.query('BEGIN');
+  try {
+    for (const [name, userId] of Object.entries(guests)) {
+      await c.query('INSERT INTO users (id, email, name) VALUES ($1, $2, $3)', [userId, userId + '@example.test', name]);
+      await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active)
+        VALUES (gen_random_uuid()::text, $1, $2, 'guest', true)`, [org, userId]);
+    }
+    await c.query(`UPDATE tasks SET metadata = $2 WHERE id = $1`,
+      [id.secret, { visibility: 'restricted', visible_user_ids: [guests.named] }]);
+    await c.query('INSERT INTO task_assignees (id, task_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)',
+      [id.secretChild, guests.named]);
+    await c.query('UPDATE projects SET lead_id = $1 WHERE id = $2', [guests.lead, closedProject]);
+    await c.query(`UPDATE tasks SET metadata = '{"visibility":"restricted"}' WHERE id = $1`, [id.closed]);
+
+    // The room's project has no lead. The other has a guest lead but no room.
+    const viewers = { ...PEOPLE, ...guests, agent, outsider };
+    for (const archived of [false, true]) {
+      await c.query('UPDATE spaces SET is_archived = $2 WHERE id = $1', [room, archived]);
+      for (const [name, userId] of Object.entries(viewers)) {
+        const viewer = { id: userId, org_id: userId === outsider ? otherOrg : org };
+        const visible = await reader.select({ id: tasks.id }).from(tasks)
+          .innerJoin(projects, eq(tasks.project_id, projects.id))
+          .where(and(...taskVisibilityConditions(viewer), inArray(tasks.id, Object.values(id))));
+        const expected = new Set(visible.map(row => row.id));
+        assert.equal(await countStillReadableTasks(reader, viewer, Object.values(id)), expected.size,
+          `${name} reading the whole batch, archived room = ${archived}`);
+        for (const [key, taskId] of Object.entries(id)) {
+          assert.equal(await countStillReadableTasks(reader, viewer, [taskId]), Number(expected.has(taskId)),
+            `${name} reading ${key}, archived room = ${archived}`);
+        }
+      }
+    }
+  } finally {
+    await c.query('ROLLBACK');
+  }
+});
+
+test('a guest export checks room membership once for many tasks in one project', async () => {
+  const statements: Array<{ text: string; values: unknown[] }> = [];
+  const reader = drizzle(c, { logger: { logQuery(text, values) { statements.push({ text, values }); } } });
+  await c.query('BEGIN');
+  try {
+    const { rows } = await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by)
+      SELECT gen_random_uuid()::text, $1, $2, 20000 + n, 'Task ' || n, $3
+      FROM generate_series(1, 500) n RETURNING id`, [org, project, owner]);
+    const sent = [...rows.map(row => row.id), id.closedForGuest, id.closed, id.secret, id.foreign];
+    assert.equal(await countStillReadableTasks(reader, { id: guest, org_id: org }, sent), 501);
+    assert.equal(statements.length, 1);
+    const [{ text, values }] = statements;
+    const { rows: explain } = await c.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${text}`, values);
+    type Node = { 'Relation Name'?: string; 'Actual Loops': number; Plans?: Node[] };
+    const roomScans = (node: Node): number => node['Relation Name'] === 'project_spaces'
+      ? node['Actual Loops'] : (node.Plans ?? []).reduce((sum, child) => sum + roomScans(child), 0);
+    const scans = roomScans(explain[0]['QUERY PLAN'][0].Plan);
+    assert.ok(scans > 0 && scans < 50, `project room scans for 500 tasks: ${scans}`);
+  } finally {
+    await c.query('ROLLBACK');
   }
 });
 
