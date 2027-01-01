@@ -15,6 +15,8 @@ import { decrypt } from '../lib/encryption.js';
 import { logId } from '../lib/log-metadata.js';
 import { startTaskRules } from '../lib/task-rules.js';
 import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
+import { writableTaskCondition } from '../lib/deleted-project.js';
+import { holdAccounts, runWithHeldAccounts } from '../lib/task-held.js';
 import { emitOrgTaskEvent } from '../socket.js';
 
 // Task 5.6 — `PREFIX-N` references in a merged PR's title, body and branch.
@@ -112,6 +114,7 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
         status: tasks.status,
         prefix: projects.prefix,
         project_id: tasks.project_id,
+        assignee_id: tasks.assignee_id,
         created_by: tasks.created_by,
         metadata: tasks.metadata,
         recurrence: tasks.recurrence,
@@ -137,13 +140,31 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
       const oldStatus = task.status;
 
       const closed = await db.transaction(async (tx) => {
-        // Guard against races by scoping the UPDATE on the old status too.
-        const updated = await tx
+        await holdAccounts(tx, [actorUserId]);
+        // Recheck the actor and project with fresh statements after any wait for this task.
+        const target = and(eq(tasks.id, task.id), eq(tasks.org_id, input.org_id), eq(tasks.status, oldStatus));
+        const [locked] = await tx.select({ id: tasks.id }).from(tasks).where(target).for('no key update');
+        if (!locked) return null;
+        const [activeActor] = await tx
+          .select({ id: orgMembers.id })
+          .from(orgMembers)
+          .where(and(eq(orgMembers.org_id, input.org_id), eq(orgMembers.user_id, actorUserId), eq(orgMembers.is_active, true)))
+          .limit(1);
+        if (!activeActor) return null;
+        // Guard against races by scoping the UPDATE on the old status and live task/project writability.
+        const [updated] = await tx
           .update(tasks)
           .set({ status: 'done', updated_at: new Date() })
-          .where(and(eq(tasks.id, task.id), eq(tasks.org_id, input.org_id), eq(tasks.status, oldStatus)))
-          .returning({ id: tasks.id });
-        if (updated.length === 0) return false;
+          .where(and(target, writableTaskCondition()))
+          .returning({
+            id: tasks.id,
+            project_id: tasks.project_id,
+            assignee_id: tasks.assignee_id,
+            makerId: tasks.created_by,
+            metadata: tasks.metadata,
+            recurrence: tasks.recurrence,
+          });
+        if (!updated) return null;
 
         await tx.insert(taskActivity).values({
           org_id: input.org_id,
@@ -165,17 +186,39 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
         await startTaskRules(tx, {
           orgId: input.org_id, actorUserId, changes: [{ taskId: task.id, start: 'task.status_changed', status: 'done' }],
         });
-        return true;
+        return updated;
       });
       if (!closed) continue;
 
       result.closed_task_ids.push(task.id);
-      emitOrgTaskEvent(input.org_id, 'task:updated', { id: task.id, project_id: task.project_id, changed_fields: ['status', 'comments'] });
+      emitOrgTaskEvent(input.org_id, 'task:updated', { id: task.id, project_id: closed.project_id, changed_fields: ['status', 'comments'] });
+      if (!closed.recurrence) continue;
       try {
         // The account above only signs the change. GitHub does not say who in the
         // workspace merged it, so it counts for the person whose connection it is.
-        const next = await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId, finishedBy: { assignedBy: input.connected_by } });
-        if (next?.nextTaskId) emitOrgTaskEvent(input.org_id, 'task:created', { id: next.nextTaskId, project_id: task.project_id });
+        const next = await runWithHeldAccounts(
+          (fn) => db.transaction(fn),
+          [actorUserId, closed.assignee_id, closed.makerId],
+          async (tx, held, needAccounts) => {
+            const [live] = await tx
+              .select({
+                assignee_id: tasks.assignee_id,
+                created_by: tasks.created_by,
+                id: tasks.id,
+                metadata: tasks.metadata,
+                recurrence: tasks.recurrence,
+                is_deleted: tasks.is_deleted,
+              })
+              .from(tasks)
+              .where(and(eq(tasks.id, task.id), eq(tasks.org_id, input.org_id), eq(tasks.is_deleted, false)))
+              .for('no key update');
+            if (!live || live.is_deleted || !live.recurrence) return { created: false, nextTaskId: null };
+            const needed = [live.assignee_id, live.created_by].filter((id): id is string => Boolean(id && !held.has(id)));
+            if (needed.length > 0) needAccounts(needed);
+            return spawnNextRecurringTaskIfNeeded({ task: live, nextStatus: 'done', actorUserId, finishedBy: { assignedBy: input.connected_by } }, tx);
+          },
+        );
+        if (next?.nextTaskId) emitOrgTaskEvent(input.org_id, 'task:created', { id: next.nextTaskId, project_id: closed.project_id });
       } catch {
         // This task stays closed, and the pull request's other tasks still close.
         console.error('[github-sync] could not make the next repeating task', logId(task.id));
