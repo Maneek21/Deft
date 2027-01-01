@@ -20,7 +20,7 @@ import { KeyboardShortcuts } from '@/components/keyboard-shortcuts';
 import { AppHeader } from '@/components/app-header';
 import { AppHeaderProvider, useAppHeaderContext } from '@/components/app-header-context';
 import { ExperienceNavigationProvider } from '@/components/apps/experience-navigation-context';
-import { api } from '@/lib/api';
+import { api, isLeavingForLogin } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { rememberLinkAddress } from '@/lib/return-address';
 import { getSocket } from '@/lib/socket';
@@ -111,7 +111,7 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
   return <AppHeader onMenuClick={onMenuClick} pageContext={pageContext} />;
 }
 
-const FRAME_LISTS = { use: [readByTheFrame] };
+const FRAME_LISTS = { use: [readByTheFrame], shouldRetryOnError: () => !isLeavingForLogin() };
 
 /**
  * The frame holds a lot of whoever is signed in: rooms, an open thread, counts, who is online, a call and what rings, all

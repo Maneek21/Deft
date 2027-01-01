@@ -35,7 +35,7 @@
 
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import * as Y from 'yjs';
-import { hasWebSessionChanged, readStoredAccessToken, refreshAccessToken } from './api';
+import { hasWebSessionChanged, isLeavingForLogin, readStoredAccessToken, refreshAccessToken } from './api';
 import { reportPausedRefusal } from './paused-notice';
 
 /** F7's close codes (apps/api/src/collab/limits.ts), mirrored. */
@@ -188,6 +188,7 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
   };
 
   const token = async (): Promise<string> => {
+    if (isLeavingForLogin()) return own(null);
     const held = mustRefresh ? null : currentToken();
     const minLife = syncing ? tokenSyncMs + MIN_TOKEN_LIFE_MS : MIN_TOKEN_LIFE_MS;
     const life = held ? tokenLifeMs(held) : null;
@@ -215,10 +216,10 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
   const stop = () => socket.disconnect();
   const retryLater = () => {
     if (retryTimer) clearTimeout(retryTimer);
-    if (ended) return;
+    if (ended || isLeavingForLogin()) return;
     retryTimer = setTimeout(() => {
       retryTimer = null;
-      if (!destroyed) void socket.connect();
+      if (!destroyed && !ended && !isLeavingForLogin()) void socket.connect();
     }, readOnlyRetryMs);
   };
 
@@ -265,6 +266,11 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
     const code = event?.code ?? 1006;
     const status = collabStatusFromClose(code, event?.reason);
     if (code === COLLAB_CLOSE.unauthenticated) {
+      if (isLeavingForLogin()) {
+        stop();
+        report('offline');
+        return;
+      }
       mustRefresh = true;
       tokenRefusals += 1;
       if (tokenRefusals > MAX_TOKEN_REFUSALS) {
@@ -299,7 +305,7 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
     openedBy: () => openedBy,
     /** Connects now, instead of at the next try. */
     retry() {
-      if (!destroyed && !ended) void socket.connect();
+      if (!destroyed && !ended && !isLeavingForLogin()) void socket.connect();
     },
     /** Sends and receives nothing from here on; the document stays readable here until `destroy`. */
     end() {

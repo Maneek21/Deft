@@ -3,7 +3,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { api, hasStoredSessionChanged, refreshAccessToken, sendFile } from './api';
+import { api, hasStoredSessionChanged, refreshAccessToken, sendFile, SessionRefreshUnavailableError } from './api';
 import {
   adoptSessionIfCurrent,
   AuthRequestGeneration,
@@ -838,24 +838,84 @@ for (const [how, begin] of [
   }
 }
 
-test('a file that waits while someone else signs in is not sent as them', async (t) => {
-  const f = waitWhile(t, (local) => store(local, ofTheirs()));
+function trackFileSends(t: test.TestContext, statuses: number[] = []) {
   const sentAs: Array<string | undefined> = [];
   class Request {
     status = 401; responseText = ''; upload = {}; onload = () => {}; private as?: string;
     open() {}
     setRequestHeader(name: string, value: string) { if (name === 'Authorization') this.as = value; }
-    send() { sentAs.push(this.as); setImmediate(() => this.onload()); }
+    send() { this.status = statuses[sentAs.length] ?? 401; sentAs.push(this.as); setImmediate(() => this.onload()); }
   }
   const original = Object.getOwnPropertyDescriptor(globalThis, 'XMLHttpRequest');
   Object.defineProperty(globalThis, 'XMLHttpRequest', { configurable: true, value: Request });
   t.after(() => { if (original) Object.defineProperty(globalThis, 'XMLHttpRequest', original); else delete (globalThis as Record<string, unknown>).XMLHttpRequest; });
+  return sentAs;
+}
+
+test('a file that waits while someone else signs in is not sent as them', async (t) => {
+  const f = waitWhile(t, (local) => store(local, ofTheirs()));
+  const sentAs = trackFileSends(t);
   api.clearTokens();
   f.browser.local.setItem('deft-refresh-token', f.mine.refresh);
   assert.equal((await sendFile('/api/drives/file', new Blob(['mine']))).status, 401);
-  assert.ok(!sentAs.includes(`Bearer ${ofTheirs().access}`));
+  assert.deepEqual(sentAs, []);
   assert.deepEqual(f.stored(), ofTheirs());
 });
+
+test('a Drive upload without a sign-in sends no file', async (t) => {
+  installBrowserGlobals(t, '/drives');
+  api.clearTokens();
+  const sent = trackFileSends(t);
+  assert.equal((await sendFile('/api/drives/file', new Blob(['mine']))).status, 401);
+  assert.deepEqual(sent, []);
+});
+
+test('cancelling a Drive upload during a failed renewal keeps the cancellation', async (t) => {
+  const controller = new AbortController();
+  const f = waitWhile(t, () => controller.abort());
+  const sent = trackFileSends(t);
+  api.clearTokens();
+  f.browser.local.setItem('deft-refresh-token', f.mine.refresh);
+  const answer = await sendFile('/api/drives/file', new Blob(['mine']), { signal: controller.signal });
+  assert.deepEqual(answer, { status: 0, body: null, aborted: true });
+  assert.deepEqual(sent, []);
+});
+
+test('a Drive upload stops after the server declines renewal', async (t) => {
+  const f = waitWhile(t, () => {});
+  const sent = trackFileSends(t);
+  api.clearTokens();
+  f.browser.local.setItem('deft-refresh-token', f.mine.refresh);
+  globalThis.fetch = async () => Response.json({ code: 'INVALID_TOKEN' }, { status: 401 });
+  assert.equal((await sendFile('/api/drives/file', new Blob(['mine']))).status, 401);
+  assert.deepEqual(sent, []);
+});
+
+for (const retry of [false, true]) {
+  const when = retry ? 'after a 401' : 'before sending';
+  test(`a Drive upload stops when renewal fails ${when}`, async (t) => {
+    const f = waitWhile(t, () => {});
+    const sent = trackFileSends(t);
+    api.clearTokens();
+    f.browser.local.setItem('deft-refresh-token', f.mine.refresh);
+    if (retry) f.browser.local.setItem('deft-access-token', f.mine.access);
+    await assert.rejects(sendFile('/api/drives/file', new Blob(['mine'])), SessionRefreshUnavailableError);
+    assert.deepEqual(sent, retry ? [`Bearer ${f.mine.access}`] : []);
+    assert.deepEqual(f.renewals, [f.mine.refresh]);
+    assert.equal(f.stored().refresh, f.mine.refresh);
+  });
+
+  test(`a Drive upload uses the renewed sign-in ${when}`, async (t) => {
+    const renewed = { access: webToken('session', 'access-new'), refresh: webToken('session', 'refresh-new') };
+    const f = waitWhile(t, local => store(local, renewed));
+    const sent = trackFileSends(t, retry ? [401, 201] : [201]);
+    api.clearTokens();
+    f.browser.local.setItem('deft-refresh-token', f.mine.refresh);
+    if (retry) f.browser.local.setItem('deft-access-token', f.mine.access);
+    assert.equal((await sendFile('/api/drives/file', new Blob(['mine']))).status, 201);
+    assert.deepEqual(sent, (retry ? [f.mine.access, renewed.access] : [renewed.access]).map(value => `Bearer ${value}`));
+  });
+}
 
 test('someone who signs in while the session before still waits to renew gets a renewal of their own', async (t) => {
   const browser = installBrowserGlobals(t, '/chat');
