@@ -275,9 +275,11 @@ const PAPER_FACE = "print:[--font-sans:'Inter',-apple-system,BlinkMacSystemFont,
  * mid-glyph, so the editable field is a one-line-at-a-time textarea that grows with its text (Enter saves, as before).
  * Its size and face are `deft-doc-title`'s, on a phone too, where globals.css sets every field to 16 px (iOS zoom).
  */
-function TitleField({ documentId, title, editable, syncValue, onSave, onDraftChange, onEnter }: {
+function TitleField({ documentId, title, editable, syncValue, isTouched, onSave, onDraftChange, onEnter }: {
   documentId: string; title: string; editable: boolean;
   syncValue?: { value: string } | null;
+  /** Something was typed or saved after `syncValue` was decided: the field keeps it. */
+  isTouched?: () => boolean;
   onSave: (next: string) => void;
   onDraftChange?: (next: string) => void;
   /** Enter: on to the text, which saves the title as it loses the cursor. False when the text can't take it. */
@@ -315,12 +317,12 @@ function TitleField({ documentId, title, editable, syncValue, onSave, onDraftCha
   }, [editable, title, fit]);
   useEffect(() => {
     const element = field.current;
-    if (!editable || !element || !syncValue) return;
+    if (!editable || !element || !syncValue || isTouched?.()) return;
     if (element.value !== syncValue.value) {
       element.value = syncValue.value;
       fit();
     }
-  }, [editable, syncValue, fit]);
+  }, [editable, syncValue, isTouched, fit]);
   if (!editable) return <h1 className={className} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</h1>;
   return (
     <>
@@ -600,6 +602,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   const lastOwnSavedRef = useRef<{ scope: string; documentId: string; title: string } | null>(null);
   const seenServerTitleRef = useRef<{ scope: string; documentId: string; title: string } | null>(null);
   const [titleSync, setTitleSync] = useState<{ documentId: string; value: string } | null>(null);
+  /** Whether the title was typed or saved since `titleSync` was set. */
+  const titleTouchedRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -992,8 +996,11 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
 
     pendingTitleRef.current = null;
     committedTitleRef.current = { scope, documentId, title: trimmed };
+    titleTouchedRef.current = false;
     setTitleSync({ documentId, value: serverTitle });
   }, [scope, documentId, serverTitle]);
+
+  const isTitleTouched = useCallback(() => titleTouchedRef.current, []);
 
   const saveTitleFor = useCallback((
     target: TitleWriteTarget,
@@ -1121,6 +1128,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       : document.title.trim();
 
   const handleTitleDraft = (raw: string) => {
+    titleTouchedRef.current = true;
     if (!titleEditable) {
       pendingTitleRef.current = null;
       return;
@@ -1139,6 +1147,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   };
 
   const saveTitle = (title: string) => {
+    titleTouchedRef.current = true;
     pendingTitleRef.current = null;
     if (!titleEditable) return;
     const normalized = oneLine(title).trim();
@@ -1357,6 +1366,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
                   title={fieldTitle}
                   editable={titleEditable}
                   syncValue={titleSync?.documentId === documentId ? titleSync : null}
+                  isTouched={isTitleTouched}
                   onDraftChange={handleTitleDraft}
                   onSave={saveTitle}
                 />
@@ -1385,6 +1395,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
                   title={fieldTitle}
                   editable={titleEditable}
                   syncValue={titleSync?.documentId === documentId ? titleSync : null}
+                  isTouched={isTitleTouched}
                   onDraftChange={handleTitleDraft}
                   onSave={saveTitle}
                   onEnter={() => {
