@@ -35,7 +35,7 @@ This is a core release with no Hermes compatibility claim.
 - **The number of your tasks on a project on Home counts shared tasks too,** where you are an additional person. Each task counts once.
 - **One-to-one notes can be read and changed by the owner or admin who made them, while they are an owner or admin.** Nothing is deleted: the notes are there again if the role comes back.
 - **Task sizes sort from XS to XL,** in the table and in the CSV file. Other sizes follow by name, and tasks without a size come last.
-- **The "Unblock dependents" workflow tells people once the last open blocker of a task is finished,** and not while another one still holds it up.
+- **Existing workflow rules with "Unblock dependents" tell people once the last open blocker of a task is finished,** and not while another one still holds it up. New rules can't use this step.
 - **A paused plan goes on at the earliest step that isn't done,** also when you added one. If the steps change while you approve or resume the plan, Deft asks you to look at it again. A step that has started can't be edited any more.
 - **When Deft sends you to sign in again, the page stops asking the server in the background.** An upload to Drive tries once more when your session could be renewed.
 - **Agents follow the workspace's setting for documents everywhere:** in links, mentions and project updates.
