@@ -1,6 +1,6 @@
 # Current limitations
 
-This page covers `v0.3.0-preview.183`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.182 browser build includes App packages. An operator must enable them on the API. Apps that you make or install from an app file work without that.
+This page covers `v0.3.0-preview.183`. Read the [changelog](../CHANGELOG.md) for changes by version. The connected Email App and its Runtime ship separately. For its 1.9.0 previews, use the `compatibility.json` attached to the release. The separate Email program, 0.3.0, is installed on its own and has no such file. See also the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.183 browser build includes App packages. An operator must enable them on the API. Apps that you make or install from an app file work without that.
 
 Deft is an alpha. It is suitable for technical evaluation, internal use, and controlled pilots where an operator can tolerate breaking changes and investigate failures.
 
