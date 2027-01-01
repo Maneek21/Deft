@@ -84,6 +84,17 @@ function transportLabel(t: string): string {
   return t;
 }
 
+function canonicalMcpToolName(toolName: string): string {
+  if (!toolName.startsWith('mcp__')) return toolName;
+  const separator = toolName.indexOf('__', 'mcp__'.length);
+  return separator >= 0 ? toolName.slice(separator + 2) : toolName;
+}
+
+function isMcpToolAllowed(enabledTools: string[] | null | undefined, toolName: string): boolean {
+  if (enabledTools === null || enabledTools === undefined) return true;
+  return enabledTools.some((configuredName) => canonicalMcpToolName(configuredName) === toolName);
+}
+
 export default function IntegrationsPage() {
 
   // MCP state
@@ -202,13 +213,19 @@ export default function IntegrationsPage() {
     if (expandedMcp === id) setExpandedMcp(null);
   };
 
-  const handleToolOverride = async (connectionId: string, toolName: string, update: { trust_tier_override?: string | null; is_disabled?: boolean }) => {
+  const handleToolOverride = async (
+    connectionId: string,
+    toolName: string,
+    update: { trust_tier_override?: string | null; is_disabled?: boolean },
+    nameIsOriginal = false,
+  ) => {
     if (writing[connectionId] || details[connectionId]?.stale) return;
     setWriting(prev => ({ ...prev, [connectionId]: true }));
     changing(connectionId);
+    const body = nameIsOriginal ? { ...update, name_is_original: true } : update;
     const saved = await send(api.fetch(`/api/mcp-connections/${connectionId}/tools/${encodeURIComponent(toolName)}`, {
       method: 'PUT',
-      body: JSON.stringify({ ...update, name_is_original: true }),
+      body: JSON.stringify(body),
     }));
     const once = `connection-tool:${connectionId}:${toolName}`;
     if (!saved.ok) failed(connectionId, once, 'Could not change the tool.', saved.reason);
@@ -477,10 +494,13 @@ export default function IntegrationsPage() {
                       ) : (
                         <div className="space-y-1">
                           {tools.map((tool) => {
+                            const hasOriginalName = typeof tool.originalName === 'string' && tool.originalName.trim().length > 0;
+                            const matchName = hasOriginalName ? tool.originalName! : canonicalMcpToolName(tool.name);
+                            const requestToolName = hasOriginalName ? tool.originalName! : tool.name;
                             const override = detail.overrides?.find(
-                              (item) => item.tool_name === (tool.originalName ?? tool.name),
+                              (item) => item.tool_name === matchName,
                             );
-                            const isDisabled = override?.is_disabled ?? false;
+                            const isDisabled = !isMcpToolAllowed(conn.enabled_tools, matchName) || Boolean(override?.is_disabled);
                             const tierOverride = override?.trust_tier_override ?? null;
 
                             return (
@@ -497,7 +517,7 @@ export default function IntegrationsPage() {
                                   disabled={!!detail.failed}
                                   aria-disabled={!!(detail.failed || detail.stale || writing[conn.id])}
                                   aria-label={tool.name}
-                                  onClick={() => handleToolOverride(conn.id, tool.originalName ?? tool.name, { is_disabled: !isDisabled })}
+                                  onClick={() => handleToolOverride(conn.id, requestToolName, { is_disabled: !isDisabled }, hasOriginalName)}
                                   className="deft-control deft-control-sm flex flex-shrink-0 items-center justify-center"
                                   title={isDisabled ? 'Enable tool' : 'Disable tool'}
                                 >
@@ -532,9 +552,9 @@ export default function IntegrationsPage() {
                                   value={tierOverride || conn.default_trust_tier}
                                   onChange={(e) => {
                                     const val = e.target.value as 'auto' | 'quick' | 'full';
-                                    handleToolOverride(conn.id, tool.originalName ?? tool.name, {
+                                    handleToolOverride(conn.id, requestToolName, {
                                       trust_tier_override: val === conn.default_trust_tier ? null : val,
-                                    });
+                                    }, hasOriginalName);
                                   }}
                                   aria-label={`Approval for ${tool.name}`}
                                   disabled={!!detail.failed}

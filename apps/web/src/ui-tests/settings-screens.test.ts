@@ -2429,3 +2429,80 @@ test('tool server settings match overrides by originalName rather than full tool
   assert.deepEqual(page.calls.filter((call) => call.method === 'PUT').map((call) => call.path), ['/api/mcp-connections/c1/tools/mcp__odd__tool']);
   assert.deepEqual(bodies(page, 'PUT'), [{ is_disabled: false, name_is_original: true }]);
 });
+
+test('tool server switches reflect both enabled_tools allowlist and overrides across reloads', async () => {
+  const tools_cache = [
+    { name: 'mcp__odd__mcp__odd__tool', originalName: 'mcp__odd__tool' },
+    { name: 'mcp__odd__tool', originalName: 'tool' },
+    { name: 'mcp__odd__read_only', originalName: 'read_only' },
+    { name: 'mcp__odd__extra', originalName: 'extra' },
+  ];
+  let enabled_tools: string[] = ['read_only', 'mcp__odd__mcp__odd__tool'];
+  let tool_overrides: Array<{ id: string; tool_name: string; trust_tier_override: string | null; is_disabled: boolean }> = [
+    { id: 'ov-read', tool_name: 'read_only', trust_tier_override: null, is_disabled: true },
+  ];
+  const page = await show(INTEGRATIONS, {
+    api: (method, at, body) => {
+      if (at === '/api/mcp-connections') return { body: [server({ tools_cache, enabled_tools })] };
+      if (at === '/api/mcp-connections/c1') return { body: server({ tools_cache, enabled_tools, tool_overrides }) };
+      if (method === 'PUT' && at === '/api/mcp-connections/c1/tools/tool') {
+        const payload = body as { is_disabled?: boolean; name_is_original?: boolean };
+        if (payload.is_disabled === false && !enabled_tools.includes('tool')) enabled_tools = [...enabled_tools, 'tool'];
+        tool_overrides = [...tool_overrides, { id: 'ov-tool', tool_name: 'tool', trust_tier_override: null, is_disabled: Boolean(payload.is_disabled) }];
+        return { body: tool_overrides[tool_overrides.length - 1] };
+      }
+      if (method === 'PUT' && at === '/api/mcp-connections/c1/tools/extra') {
+        const payload = body as { trust_tier_override?: string | null };
+        tool_overrides = [...tool_overrides, { id: 'ov-extra', tool_name: 'extra', trust_tier_override: payload.trust_tier_override ?? null, is_disabled: false }];
+        return { body: tool_overrides[tool_overrides.length - 1] };
+      }
+      return undefined;
+    },
+  });
+  await page.click(/^Zapier MCP/);
+  const sw = (name: string) => page.document.querySelector(`[role="switch"][aria-label="${name}"]`) as any;
+  const sel = (name: string) => page.document.querySelector(`select[aria-label="Approval for ${name}"]`) as any;
+  await page.until('all switches', () => sw('mcp__odd__mcp__odd__tool') && sw('mcp__odd__tool') && sw('mcp__odd__read_only') && sw('mcp__odd__extra'));
+
+  // Allowlisted + no disable override -> ON; allowlisted + disable override -> OFF; excluded by allowlist -> OFF
+  assert.equal(sw('mcp__odd__mcp__odd__tool').getAttribute('aria-checked'), 'true');
+  assert.equal(sw('mcp__odd__read_only').getAttribute('aria-checked'), 'false');
+  assert.equal(sw('mcp__odd__tool').getAttribute('aria-checked'), 'false');
+  assert.equal(sw('mcp__odd__extra').getAttribute('aria-checked'), 'false');
+
+  // Enabling excluded plain sibling sends is_disabled: false with name_is_original: true and reflects reload
+  sw('mcp__odd__tool').click();
+  await page.until('plain tool enabled after reload', () => sw('mcp__odd__tool').getAttribute('aria-checked') === 'true');
+  assert.deepEqual(bodies(page, 'PUT'), [{ is_disabled: false, name_is_original: true }]);
+
+  // Approval-only update on an excluded tool keeps its switch OFF after reload
+  choose(page, sel('mcp__odd__extra'), 'auto');
+  await page.until('approval saved for extra', () => sel('mcp__odd__extra').value === 'auto' && page.calls.filter((call) => call.method === 'PUT').length === 2);
+  await page.until('switch ready after reload', () => sw('mcp__odd__extra').getAttribute('aria-disabled') === 'false');
+  assert.equal(sw('mcp__odd__extra').getAttribute('aria-checked'), 'false');
+  assert.deepEqual(bodies(page, 'PUT')[1], { trust_tier_override: 'auto', name_is_original: true });
+});
+
+test('tool server page omits name_is_original when cached tool has no originalName', async () => {
+  const tools_cache = [{ name: 'mcp__zapier__search_issues' }];
+  const tool_overrides = [{ id: 'ov-1', tool_name: 'search_issues', trust_tier_override: 'auto', is_disabled: true }];
+  const page = await show(INTEGRATIONS, {
+    api: (method, at) => {
+      if (method === 'PUT') return { body: { id: 'ov-1', tool_name: 'search_issues', trust_tier_override: 'auto', is_disabled: false } };
+      if (at === '/api/mcp-connections') return { body: [server({ tools_cache, enabled_tools: ['search_issues'] })] };
+      if (at === '/api/mcp-connections/c1') return { body: server({ tools_cache, enabled_tools: ['search_issues'], tool_overrides }) };
+      return undefined;
+    },
+  });
+  await page.click(/^Zapier MCP/);
+  const toggle = () => page.document.querySelector('[role="switch"][aria-label="mcp__zapier__search_issues"]') as any;
+  const approval = () => page.document.querySelector('select[aria-label="Approval for mcp__zapier__search_issues"]') as any;
+  await page.until('the legacy tool row', () => toggle() && approval());
+  assert.equal(toggle().getAttribute('aria-checked'), 'false');
+  assert.equal(approval().value, 'auto');
+
+  toggle().click();
+  await page.until('the PUT request', () => page.calls.some((call) => call.method === 'PUT'));
+  assert.deepEqual(page.calls.filter((call) => call.method === 'PUT').map((call) => call.path), ['/api/mcp-connections/c1/tools/mcp__zapier__search_issues']);
+  assert.deepEqual(bodies(page, 'PUT'), [{ is_disabled: false }]);
+});
