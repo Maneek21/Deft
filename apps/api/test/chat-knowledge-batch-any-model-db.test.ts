@@ -16,7 +16,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const MODEL_TITLE = 'Frankfurt probe is the uptime reference (model title)';
 const EPISODE_SYSTEM = /You classify settled workspace chat episodes/;
-const calls: string[] = [];
+const episodeOrgs: Array<string | undefined> = [];
 /** What the model answers: the wrapped classification, or an empty object. */
 let answer: 'wrapped' | 'empty' = 'wrapped';
 
@@ -25,9 +25,9 @@ const actualLlm = await import('../src/lib/llm.js');
 mock.module(new URL('../src/lib/llm.ts', import.meta.url).href, {
   namedExports: {
     ...actualLlm,
-    llm: async (request: { system?: string }) => {
+    llm: async (request: { system?: string; orgId?: string }) => {
       if (!EPISODE_SYSTEM.test(request.system ?? '')) throw new Error('no model in this test');
-      calls.push('episode');
+      episodeOrgs.push(request.orgId);
       if (answer === 'empty') return { text: '{}', model: 'any-model-1' };
       return {
         text: [
@@ -93,7 +93,8 @@ test('a wrapped episode answer decides the capture: the model\'s own title, not 
 
   await handleChatKnowledgeBatch({ name: 'chat-knowledge-batch', data: { orgId: fx.orgId, spaceId: fx.spaces.team, lookbackMs: 60 * 60 * 1000, quietMs: 0 } } as any);
 
-  assert.ok(calls.includes('episode'), 'the episode classifier asked the model');
+  assert.ok(episodeOrgs.length > 0, 'the episode classifier asked the model');
+  for (const id of episodeOrgs) assert.equal(id, fx.orgId);
   const { rows } = await fx.client.query(`SELECT title, metadata FROM work_intents WHERE org_id = $1 AND source_message_id = ANY($2::text[])`, [fx.orgId, ids]);
   assert.equal(rows.length, 1, 'one capture from the episode');
   assert.equal(rows[0].title, MODEL_TITLE);
@@ -105,7 +106,7 @@ test('a wrapped episode answer decides the capture: the model\'s own title, not 
 
 test('an empty answer decides nothing: the keyword fallback captures, and the capture does not credit the model', { skip }, async () => {
   answer = 'empty';
-  calls.length = 0;
+  episodeOrgs.length = 0;
   await fx.client.query("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'public', $4)", [quiet, fx.orgId, `release-${quiet.slice(0, 8)}`, fx.people.member]);
   await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), quiet, fx.people.member2]);
   const ids: string[] = [];
@@ -121,7 +122,8 @@ test('an empty answer decides nothing: the keyword fallback captures, and the ca
 
   await handleChatKnowledgeBatch({ name: 'chat-knowledge-batch', data: { orgId: fx.orgId, spaceId: quiet, lookbackMs: 60 * 60 * 1000, quietMs: 0 } } as any);
 
-  assert.ok(calls.includes('episode'), 'the model was asked');
+  assert.ok(episodeOrgs.length > 0, 'the model was asked');
+  for (const id of episodeOrgs) assert.equal(id, fx.orgId);
   const { rows } = await fx.client.query(`SELECT title, metadata FROM work_intents WHERE org_id = $1 AND source_message_id = ANY($2::text[])`, [fx.orgId, ids]);
   assert.equal(rows.length, 1, 'the keyword fallback still captures the durable episode');
   assert.notEqual(rows[0].title, MODEL_TITLE);

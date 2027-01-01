@@ -1009,6 +1009,7 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
     task: 'extract',
     maxTokens: 1200,
     orgConfig: orgConfig as any,
+    orgId: params.orgId,
     system: [
       'You convert a Defty chat request into one or more registered Deft write tool calls.',
       'A request with several steps needs one write tool call for each step.',

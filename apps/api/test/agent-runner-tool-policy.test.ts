@@ -52,12 +52,12 @@ mock.module(new URL('../src/lib/org-ai-config.ts', import.meta.url).href, { name
   resolveReasonProvider: async () => ({ provider: 'anthropic', model: 'test-model', apiKey: 'test-key' }),
   getOrgAIConfig: async () => ({ api_keys: { anthropic: 'test-key' } }),
 } });
-const verifierCalls: string[] = [];
+const verifierCalls: Array<string | undefined> = [];
 const actualRouter = await import('../src/lib/llm.js');
 mock.module(new URL('../src/lib/llm.ts', import.meta.url).href, { namedExports: {
   ...actualRouter,
-  llm: async (p: any) => {
-    verifierCalls.push(JSON.stringify(p.messages));
+  llm: async (p: { orgId?: string }) => {
+    verifierCalls.push(p.orgId);
     return { text: JSON.stringify({ verdict: 'corrected', response: 'Project lead approval is required. See [task](/tasks?task=invented).' }) };
   },
 } });
@@ -353,7 +353,7 @@ test('toolPolicy none never runs the verifier, even when the caller enables it',
 test('the default policy still runs the verifier when the caller enables it', async () => {
   nextResponses = [{ content: [{ type: 'text', text: 'Nothing is blocked on the login fix right now, per the board.' }], stop_reason: 'end_turn' }];
   await runAgentQuery({ ...standupLikeCall, content: 'Hello there, how are you today?', skipVerification: false });
-  assert.equal(verifierCalls.length, 1);
+  assert.deepEqual(verifierCalls, [orgId]);
 });
 
 test('toolPolicy none prompt names no runtime tool, with or without a prompt override', async () => {
