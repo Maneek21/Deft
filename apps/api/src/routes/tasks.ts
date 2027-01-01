@@ -706,7 +706,10 @@ function isValidTimestampCursor(value: unknown): value is string {
   const minute = Number(match[5]);
   const second = Number(match[6]);
   if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return false;
-  const check = new Date(Date.UTC(year, month - 1, day));
+  if (year === 0) return false;
+  // Date.UTC would interpret years 1 through 99 as 1901 through 1999.
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
   return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day;
 }
 
@@ -755,7 +758,7 @@ function tableCursorCondition(keys: TableOrderKey[], values: Array<string | numb
   const branches = keys.map((key, index) => {
     const prior = keys.slice(0, index).map((priorKey, priorIndex) => {
       const expression = tableOrderExpression(priorKey, days);
-      const value = values[priorIndex];
+      const value = values[priorIndex] ?? null;
       return value === null ? sql`${expression} is null` : sql`${expression} = ${cursorParam(value, priorKey)}`;
     });
     return and(...prior, cursorAfter(tableOrderExpression(key, days), values[index]!, key))!;

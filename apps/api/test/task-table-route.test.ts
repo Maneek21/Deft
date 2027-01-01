@@ -455,17 +455,25 @@ test('pre-change timestamp cursors return INVALID_CURSOR while unaffected group,
   }
 
   // Malformed timestamp value with current signature also returns clean 400 INVALID_CURSOR.
+  const updatedSignature = sig(
+    [{ field: 'updated_at', direction: 'desc', nulls: 'last' }, { field: 'id', direction: 'asc', nulls: 'last' }],
+    null,
+    { timestampCursorPrecision: 'us' },
+  );
   const badTsCursor = encodeTaskTableCursor(
-    sig(
-      [{ field: 'updated_at', direction: 'desc', nulls: 'last' }, { field: 'id', direction: 'asc', nulls: 'last' }],
-      null,
-      { timestampCursorPrecision: 'us' },
-    ),
+    updatedSignature,
     ['2026-02-31T10:20:30.123456', '00000000-0000-0000-0000-000000000000'],
   );
   const badTsRes = await app.request(`/api/tasks/table?project_id=${PROJECT_ID}&sort=updated_at:desc:last&page_size=2&cursor=${encodeURIComponent(badTsCursor)}`);
   assert.equal(badTsRes.status, 400, 'invalid calendar timestamp cursor rejected cleanly');
   assert.equal(((await badTsRes.json()) as { code: string }).code, 'INVALID_CURSOR');
+
+  const earlyDate = encodeTaskTableCursor(
+    updatedSignature,
+    ['0096-02-29T10:20:30.123456', '00000000-0000-0000-0000-000000000000'],
+  );
+  const earlyRes = await app.request(`/api/tasks/table?project_id=${PROJECT_ID}&sort=updated_at:desc:last&page_size=2&cursor=${encodeURIComponent(earlyDate)}`);
+  assert.equal(earlyRes.status, 200, 'valid leap day in a year below 100');
 
   // Unaffected size cursor (with estimationOrder: 'size_v1') remains valid.
   const sizeCursor = encodeTaskTableCursor(
