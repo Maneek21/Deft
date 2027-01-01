@@ -1541,12 +1541,11 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
   // would reach older rows, and projecting one can reopen a finished item with
   // stale text (upsertAttentionItem upserts on dedupe_key). Within the window,
   // rows already projected are found with one lookup and skipped; for them the
-  // single-row sync only read their item back. The rest still go through the
-  // single-row sync, which keeps the legacy task-link resolution.
-  const windowRows = legacyNotifications.map((notification) => ({
-    notification,
-    sourceEventId: notificationToAttentionDraft(notification).sourceEventId,
-  }));
+  // single-row sync only read their item back.
+  const windowRows = legacyNotifications.map((notification) => {
+    const { sourceEventId, sourceType, sourceId, dedupeKey } = notificationToAttentionDraft(notification);
+    return { notification, sourceEventId, dedupeKey, resolveLink: sourceType === 'task' && sourceId === notification.id && notification.link };
+  });
   const alreadyProjected = windowRows.length === 0 ? new Set<string>() : new Set((await db
     .select({ source_event_id: attentionEvents.source_event_id })
     .from(attentionEvents)
@@ -1561,9 +1560,27 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
   const missing = windowRows.filter((row) => !alreadyProjected.has(row.sourceEventId)).map((row) => row.notification);
   const unread = missing.length === 0 ? new Set<string>() : new Set((await db.select({ id: notifications.id }).from(notifications)
     .where(and(inArray(notifications.id, missing.map((row) => row.id)), eq(notifications.is_read, false)))).map((row) => row.id));
-  for (const notification of missing) {
-    if (unread.has(notification.id)) await syncNotificationToAttention(notification, { deliver: false });
+  // Keep the original order and one version per update. A repeated key starts
+  // another batch, and a legacy link may resolve to any task in the batch.
+  const batch: LegacyNotification[] = [];
+  const keys = new Set<string>();
+  const flush = async () => {
+    if (!batch.length) return;
+    await syncNotificationsToAttention(batch, { deliver: false });
+    batch.length = 0;
+    keys.clear();
+  };
+  for (const { notification, dedupeKey, resolveLink } of windowRows) {
+    if (!unread.has(notification.id)) continue;
+    if (resolveLink || keys.has(dedupeKey)) await flush();
+    if (resolveLink) {
+      await syncNotificationToAttention(notification, { deliver: false });
+    } else {
+      batch.push(notification);
+      keys.add(dedupeKey);
+    }
   }
+  await flush();
 
   // 0.3.0-preview.172 noted a mention in a project update as one in a message, which hid its item here.
   const inUpdates = legacyNotifications.filter((row) => row.type === 'mention' && metadataString(objectMetadata(row.metadata), 'project_update_id'));
