@@ -474,28 +474,33 @@ test('direct conversations refuse adding people for members, owners, guests, and
     const addedNormal = await call(U.creator, 'POST', `/api/spaces/${mutableRoomId}/members`, { user_id: U.member });
     assert.equal(addedNormal.status, 201, addedNormal.text);
 
-    // Room type is re-checked inside the transaction: hold the room-access lock for U.owner so the request passes
-    // the pre-transaction check while the room is 'private', then change its type to 'agent_conversation' before releasing.
-    const lockKey = `deft-room-access:${ORG}:${U.owner}`;
-    await client!.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockKey]);
-    const inFlight = call(U.creator, 'POST', `/api/spaces/${mutableRoomId}/members`, { user_id: U.owner });
-    const deadline = Date.now() + 5_000;
-    let waitingOnLock = false;
-    while (Date.now() < deadline) {
-      const { rows } = await client!.query("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
-      if (rows.length > 0) {
-        waitingOnLock = true;
-        break;
+    // The locked check must see the current room type even when the first check saw a private channel.
+    for (const fixedType of ['group_dm', 'agent_conversation'] as const) {
+      await client!.query("UPDATE spaces SET type = 'private' WHERE id = $1", [mutableRoomId]);
+      const lockKey = `deft-room-access:${ORG}:${U.owner}`;
+      await client!.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockKey]);
+      const inFlight = call(U.creator, 'POST', `/api/spaces/${mutableRoomId}/members`, { user_id: U.owner });
+      const deadline = Date.now() + 5_000;
+      let waitingOnLock = false;
+      while (Date.now() < deadline) {
+        const { rows } = await client!.query("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+        if (rows.length > 0) {
+          waitingOnLock = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 10));
       }
-      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(waitingOnLock, true, 'add-member transaction reached the room-access lock');
+      await client!.query("UPDATE spaces SET type = $2 WHERE id = $1", [mutableRoomId, fixedType]);
+      await client!.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]);
+      const raced = await inFlight;
+      assert.equal(raced.status, 409, raced.text);
+      assert.deepEqual(raced.json, expectedError);
+      assert.equal((await client!.query('SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2', [mutableRoomId, U.owner])).rows.length, 0);
     }
-    assert.equal(waitingOnLock, true, 'add-member transaction reached the room-access lock');
-    await client!.query("UPDATE spaces SET type = 'agent_conversation' WHERE id = $1", [mutableRoomId]);
-    await client!.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]);
-    const raced = await inFlight;
-    assert.equal(raced.status, 409, raced.text);
-    assert.deepEqual(raced.json, expectedError);
-    assert.equal((await client!.query('SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2', [mutableRoomId, U.owner])).rows.length, 0);
+    const addAgent = await call(U.creator, 'POST', `/api/spaces/${mutableRoomId}/members`, { user_id: agentUserId });
+    assert.equal(addAgent.status, 409, addAgent.text);
+    assert.deepEqual(addAgent.json, expectedError);
 
     // Default-space auto-join (promoting a guest to member) joins public/private defaults but never fixed conversation types.
     const promotedGuestId = randomUUID();
