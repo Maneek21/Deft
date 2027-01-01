@@ -250,7 +250,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
   // Nor one that has no answer yet: said until it comes.
   useEffect(() => onSlowWrite((waits) => { if (waits) showToast({ message: SLOW_WRITE_MESSAGE, tone: 'error', once: 'slow-write' }); else withdrawToast('slow-write'); }), [showToast]);
   const huddleStreams = huddleState.getStreams();
-  const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
+  const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleState.remoteStreams);
 
   useEffect(() => {
     if (!loading && !user) {

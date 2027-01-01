@@ -336,6 +336,7 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
     };
 
     peer.on('stream', (remoteStream) => {
+      if (peersRef.current.get(targetUserId) !== peer) return;
       const audio = new Audio();
       audio.srcObject = remoteStream;
       audio.autoplay = true;
@@ -1118,6 +1119,7 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
     ...state,
     connection,
     localVideo,
+    remoteStreams,
     remoteVideos,
     toggleCamera,
     canShareScreen: typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function',
