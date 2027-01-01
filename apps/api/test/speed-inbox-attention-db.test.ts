@@ -341,7 +341,8 @@ for (const [name, path] of paths) {
     assert.deepEqual(await raised(actionId), atSave, 'a later read changes nothing');
     await forget(actionId);
     await readAll();
-    assert.deepEqual(await raised(actionId), atSave, 'the read alone creates the same items and assignments');
+    assert.deepEqual(await raised(actionId), { items: atSave.items, approvers: [] },
+      'backfill recreates exactly the saved items without assigning reviewers');
     const [sent] = (await q('SELECT count(*)::int AS n FROM attention_deliveries WHERE org_id=ANY($1::text[])', [[orgId, otherOrgId]])).rows;
     assert.equal(sent.n, 0, 'no push is queued');
   });
