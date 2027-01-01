@@ -1,0 +1,56 @@
+# Proof run
+
+A walk through the product as a made-up five-person company, recorded as
+screenshots and videos for a feature-by-feature report. It runs only on GitHub
+Actions (`.github/workflows/proof-run.yml`), never on a laptop. It runs on the
+evidence branch's own draft pull request, which never merges. Run options
+(image tag, scenes, seats, `real_ai`, spend cap) are committed in `run.json`.
+
+## The company
+
+Quillmoss makes Beacon, an API uptime monitor, and is shipping Beacon 2.0. The
+company, its people, customers and numbers are all made up (`people.mjs`,
+`content.mjs`). The avatars are drawn from SVG in `people.mjs` and dedicated to
+the public domain (CC0 1.0). There are no photos and no real people.
+
+| Person | Role | Works with |
+|---|---|---|
+| Nadia Okafor | owner | an AI desktop client over personal MCP |
+| Kai Moreno | admin | a coding agent (Forge) |
+| Mei Lin Zhang | member | a chat assistant over MCP (Scout) |
+| Jonah Becker | member | Defty in chat, mostly on a phone |
+| Aria Costa | guest | none |
+
+AI-client turns come from a scripted MCP client (`lib/mcp.mjs`), labelled
+"scripted client" in the report. Defty uses a real model only when the run is
+started by hand with `real_ai`.
+
+## What a run does
+
+1. Starts the published release image with hosted settings behind a local
+   HTTPS proxy, with a stand-in seat statement server (`lib/seat.mjs`).
+2. `seed.mjs` builds the company through the public API, as the people
+   themselves. Owners and admins sign in with an authenticator code
+   (`lib/totp.mjs`). The seeded history is then moved back six weeks.
+3. `run.mjs` runs the scenes (`scenes/*.mjs`) in Chromium at desktop, tablet
+   and phone sizes. Each step names the features it proves.
+4. The evidence pack is uploaded as an artifact:
+   - `results.json`: checks, per-feature status, launch-critical failures
+   - `manifest.json`: every image and video, with a `marketing_safe` flag
+   - `shots/`, `videos/` (mp4), `avatars/`, `mcp-transcript.jsonl`
+   - `seed-report.json`, `image-digest.txt`
+
+Sessions, keys and tokens stay in a private folder on the runner and are
+never uploaded. Before upload, `lib/secret-check.mjs` (the secret check) scans every file in the
+pack for this run's secrets and authenticator seeds, and fails the job (no
+upload) if any appears. Generated secrets are also masked in the job log.
+
+## Status words
+
+| Status | Meaning |
+|---|---|
+| proven | the step passed and has a screenshot or video |
+| broken | the step failed (a failure screenshot is kept) |
+| issue | it works, with a problem worth noting |
+| off | switched off in the settings under test, by design |
+| untestable | cannot run here (for example, needs an outside account) |
