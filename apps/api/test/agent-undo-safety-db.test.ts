@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
-import { agentActionReceipts } from '../src/lib/agent-action-receipts.js';
+import { agentActionReceipts, checkUndo } from '../src/lib/agent-action-receipts.js';
 import { logAuditEvent } from '../src/lib/audit.js';
 import { db } from '../src/lib/db.js';
 import { taskRoutes } from '../src/routes/tasks.js';
@@ -232,6 +232,66 @@ test('a status or assignee somebody changed since is not undone, also when it wa
     const beside = await changed(kind);
     assert.equal((await route('PATCH', `/api/tasks/${beside.task}`, { priority: 'p0' })).status, 200);
     assert.equal((await undo(beside.id)).status, 200, `${kind} with only the priority changed`);
+  }
+});
+
+test('a status undo holds the task for writing but allows a new child to reference it', skip, async () => {
+  const task = await f.insertTask({ title: 'Parent', status: 'in_progress' });
+  const result = { task_id: task };
+  const beforeState = { ...result, status: 'done' };
+  const afterState = { ...result, status: 'in_progress' };
+  const id = await f.insertAction({ action: 'update_task_status', params: {}, result, beforeState, afterState });
+  await db.transaction(async tx => {
+    const checked = await checkUndo(tx, 'update_task_status', {
+      id, org_id: f.orgId, result, before_state: beforeState, after_state: afterState,
+    }, true);
+    assert.equal(checked.ok, true);
+    // The foreign key of a child takes KEY SHARE. A competing writer must still wait.
+    const parent = await f.client.query('SELECT id FROM tasks WHERE org_id=$1 AND id=$2 FOR KEY SHARE NOWAIT', [f.orgId, task]);
+    assert.equal(parent.rowCount, 1);
+    await assert.rejects(f.client.query('SELECT id FROM tasks WHERE org_id=$1 AND id=$2 FOR NO KEY UPDATE NOWAIT', [f.orgId, task]),
+      { code: '55P03' });
+  });
+});
+
+test('an undo that waits for its task reads the project again once it has it', skip, async () => {
+  const parts = { status: 'in_progress', assigneeId: f.requesterId };
+  const status = await f.insertTask({ title: 'Status, project gone meanwhile', ...parts });
+  const assigned = await f.insertTask({ title: 'Assignee, project gone meanwhile', ...parts });
+  const made = await createdTask('Made, project gone meanwhile');
+  const waits: Array<[string, string]> = [
+    [await f.insertAction({ action: 'update_task_status', params: {}, result: { task_id: status }, beforeState: { status: 'todo', task_id: status }, afterState: { status: 'in_progress', task_id: status } }), status],
+    [await f.insertAction({ action: 'assign_task', params: {}, result: { task_id: assigned }, beforeState: { assignee_id: null, task_id: assigned }, afterState: { assignee_id: f.requesterId, task_id: assigned } }), assigned],
+    [made.id, made.parent],
+  ];
+  const { rows: [{ project_id: project }] } = await f.client.query('SELECT project_id FROM tasks WHERE id=$1', [status]);
+  for (const [id, task] of waits) {
+    await f.client.query('BEGIN');
+    try {
+      await f.client.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE', [task]);
+      const waiting = undo(id);
+      const until = Date.now() + 20_000;
+      while ((await f.client.query(`SELECT 1 FROM pg_locks waiter
+        WHERE NOT waiter.granted AND pg_backend_pid() = ANY(pg_blocking_pids(waiter.pid))
+          AND EXISTS (SELECT 1 FROM pg_locks held WHERE held.pid = waiter.pid AND held.granted
+            AND held.relation = 'tasks'::regclass AND held.mode = 'RowShareLock')`)).rowCount === 0) {
+        assert.ok(Date.now() < until, 'the undo waits for the task');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await f.client.query('UPDATE projects SET is_deleted=true WHERE id=$1', [project]);
+      await f.client.query('COMMIT');
+      const response = await waiting;
+      assert.equal(response.status, 409, await response.clone().text());
+      const { rows: [after] } = await f.client.query(
+        'SELECT t.status, t.assignee_id, t.is_deleted, a.undone_at FROM tasks t, agent_actions a WHERE t.id=$1 AND a.id=$2', [task, id]);
+      assert.equal(after.undone_at, null);
+      assert.equal(after.is_deleted, false);
+      if (task !== made.parent) assert.deepEqual([after.status, after.assignee_id], ['in_progress', f.requesterId]);
+    } finally {
+      await f.client.query('ROLLBACK');
+      await f.client.query('UPDATE projects SET is_deleted=false WHERE id=$1', [project]);
+    }
+    assert.equal((await undo(id)).status, 200, 'with the project back, the undo works');
   }
 });
 
