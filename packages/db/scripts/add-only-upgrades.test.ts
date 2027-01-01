@@ -156,8 +156,8 @@ const additive = `
 test('accepts additive fixture with new-table constraints and old-table optional columns', () => {
   assert.deepEqual(findAddOnlyViolations(additive), []);
 });
-test('the two upgrades that index rows by a jsonb key pass', () => {
-  for (const file of ['0.3.0-preview.172.15-event-dates-and-reminders.sql', '0.3.0-preview.172.17-agent-usage-indexes.sql']) {
+test('the upgrades that index rows by a jsonb key pass', () => {
+  for (const file of ['0.3.0-preview.172.15-event-dates-and-reminders.sql', '0.3.0-preview.172.17-agent-usage-indexes.sql', '0.3.0-preview.184-activity-indexes.sql']) {
     assert.deepEqual(findAddOnlyViolations(readFileSync(new URL(`../upgrades/${file}`, import.meta.url), 'utf8')), [], file);
   }
 });
