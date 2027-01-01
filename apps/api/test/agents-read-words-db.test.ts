@@ -502,3 +502,117 @@ test('an agent is told the name of a document only while it may read documents',
     await q('DELETE FROM drive_members WHERE drive_id = $1', [driveId]);
   }
 });
+
+test('send_message and message_post refuse hidden work-step reply targets like missing parents while normal replies work', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { humanMessagePost, humanSendMessage } = await import('../src/lib/mcp-tools/human/domains/chat.js');
+  const { executeSendMessage, messagePost, postingOnlyTargetRefusal, sendMessage } = await import('../src/lib/mcp-tools/writes.js');
+  const { POST_MESSAGES_ONLY_MARKER } = await import('../src/lib/agent-posting-only.js');
+
+  const q = (text: string, values: unknown[] = []) => client!.query(text, values);
+  const missingId = randomUUID();
+  const slug = `arw-bot-${employeeId.slice(0, 8)}`;
+  const humanCtx = { org_id: orgId, user_id: owner, role: 'owner' as const, scopes: ['read:messages', 'write:messages'] };
+  const empCtx = { org_id: orgId, employee_id: employeeId, employee_slug: slug, trust_level: 'autonomous' as const };
+  const createdIds: string[] = [];
+
+  try {
+    // 1. Human message_post (parent_id) and send_message (thread_id) refuse hidden work steps like missing parents.
+    const humanPostMissing = await humanMessagePost({ space_id: publicSpace, parent_id: missingId, content: 'SHOULD_NOT_SEND_hmp_missing' }, humanCtx);
+    assert.equal(humanPostMissing.isError, true);
+    for (const targetId of [hiddenRoot, hiddenReply]) {
+      const res = await humanMessagePost({ space_id: publicSpace, parent_id: targetId, content: `SHOULD_NOT_SEND_hmp_${targetId}` }, humanCtx);
+      assert.equal(res.isError, true, `human message_post must refuse ${targetId}`);
+      assert.equal(res.content[0]?.text, humanPostMissing.content[0]?.text);
+    }
+
+    const humanSendMissing = await humanSendMessage({ thread_id: missingId, content: 'SHOULD_NOT_SEND_hsm_missing' }, humanCtx);
+    assert.equal(humanSendMissing.isError, true);
+    for (const targetId of [hiddenRoot, hiddenReply]) {
+      const res = await humanSendMessage({ thread_id: targetId, content: `SHOULD_NOT_SEND_hsm_${targetId}` }, humanCtx);
+      assert.equal(res.isError, true, `human send_message must refuse ${targetId}`);
+      assert.equal(res.content[0]?.text, humanSendMissing.content[0]?.text);
+    }
+
+    // 2. Employee send_message (thread_id), executeSendMessage, postingOnlyTargetRefusal, and message_post (parent_id).
+    const empSendMissing = await sendMessage({ caller_employee_slug: slug, target: { thread_id: missingId }, content: 'SHOULD_NOT_SEND_esm_missing' }, empCtx);
+    assert.equal(empSendMissing.isError, true);
+    for (const targetId of [hiddenRoot, hiddenReply]) {
+      const res = await sendMessage({ caller_employee_slug: slug, target: { thread_id: targetId }, content: `SHOULD_NOT_SEND_esm_${targetId}` }, empCtx);
+      assert.equal(res.isError, true, `employee send_message must refuse ${targetId}`);
+      assert.equal(res.content[0]?.text, empSendMissing.content[0]?.text);
+    }
+
+    const execSendMissing = await executeSendMessage({ orgId, spaceId: publicSpace, content: 'SHOULD_NOT_SEND_exec_missing', parentId: missingId, ctx: empCtx }, { skipReceipt: true });
+    assert.equal(execSendMissing.isError, true);
+    for (const targetId of [hiddenRoot, hiddenReply]) {
+      const res = await executeSendMessage({ orgId, spaceId: publicSpace, content: `SHOULD_NOT_SEND_exec_${targetId}`, parentId: targetId, ctx: empCtx }, { skipReceipt: true });
+      assert.equal(res.isError, true, `executeSendMessage must refuse ${targetId}`);
+      assert.equal(res.content[0]?.text, execSendMissing.content[0]?.text.replace(missingId, targetId));
+    }
+
+    const empPostMissing = await messagePost({ caller_employee_slug: slug, space_id: publicSpace, parent_id: missingId, content: 'SHOULD_NOT_SEND_emp_missing' }, empCtx);
+    assert.equal(empPostMissing.isError, true);
+    for (const targetId of [hiddenRoot, hiddenReply]) {
+      const res = await messagePost({ caller_employee_slug: slug, space_id: publicSpace, parent_id: targetId, content: `SHOULD_NOT_SEND_emp_${targetId}` }, empCtx);
+      assert.equal(res.isError, true, `employee message_post must refuse ${targetId}`);
+      assert.equal(res.content[0]?.text, empPostMissing.content[0]?.text.replace(missingId, targetId));
+    }
+
+    // Posting-only pre-check also treats hidden thread_id identically to a missing thread_id.
+    await q('UPDATE agent_employees SET disabled_tools = $2::text[] WHERE id = $1', [employeeId, [POST_MESSAGES_ONLY_MARKER]]);
+    try {
+      const missingRefusal = await postingOnlyTargetRefusal('send_message', { target: { thread_id: missingId } }, empCtx);
+      assert.equal(missingRefusal, 'send_message: thread_id not found');
+      for (const targetId of [hiddenRoot, hiddenReply]) {
+        assert.equal(await postingOnlyTargetRefusal('send_message', { target: { thread_id: targetId } }, empCtx), missingRefusal);
+      }
+    } finally {
+      await q("UPDATE agent_employees SET disabled_tools = '{}'::text[] WHERE id = $1", [employeeId]);
+    }
+
+    // No orphaned replies or queued actions were created for any refused target.
+    const orphans = await q(
+      `SELECT count(*)::int AS n FROM messages
+       WHERE org_id = $1 AND (parent_id = ANY($2) OR content LIKE 'SHOULD_NOT_SEND_%')`,
+      [orgId, [hiddenRoot, hiddenReply, missingId]],
+    );
+    assert.equal(orphans.rows[0].n, 0, 'no orphaned reply may be stored');
+
+    // 3. Normal replies to visible root and visible reply remain unchanged.
+    for (const targetId of [threadRoot, visibleReply]) {
+      const hPost = await humanMessagePost({ space_id: publicSpace, parent_id: targetId, content: `human post reply ${targetId}` }, humanCtx);
+      assert.notEqual(hPost.isError, true, hPost.content[0]?.text);
+      const hPostId = JSON.parse(hPost.content[0]!.text).id as string;
+      createdIds.push(hPostId);
+
+      const hSend = await humanSendMessage({ thread_id: targetId, content: `human send reply ${targetId}` }, humanCtx);
+      assert.notEqual(hSend.isError, true, hSend.content[0]?.text);
+      const hSendId = JSON.parse(hSend.content[0]!.text).id as string;
+      createdIds.push(hSendId);
+
+      const ePost = await messagePost({ caller_employee_slug: slug, space_id: publicSpace, parent_id: targetId, content: `emp post reply ${targetId}` }, empCtx);
+      assert.notEqual(ePost.isError, true, ePost.content[0]?.text);
+      const ePostId = JSON.parse(ePost.content[0]!.text).id as string;
+      createdIds.push(ePostId);
+
+      const eSend = await sendMessage({ caller_employee_slug: slug, target: { thread_id: targetId }, content: `emp send reply ${targetId}` }, empCtx);
+      assert.notEqual(eSend.isError, true, eSend.content[0]?.text);
+      const eSendId = JSON.parse(eSend.content[0]!.text).message_id as string;
+      createdIds.push(eSendId);
+    }
+
+    const stored = await q('SELECT id, parent_id FROM messages WHERE id = ANY($1::text[])', [createdIds]);
+    assert.equal(stored.rows.length, createdIds.length);
+    for (const row of stored.rows) {
+      assert.equal(row.parent_id, threadRoot, `reply ${row.id} should attach to visible thread root`);
+    }
+  } finally {
+    await q('DELETE FROM action_receipts WHERE org_id = $1', [orgId]).catch(() => undefined);
+    await q('DELETE FROM agent_actions WHERE org_id = $1', [orgId]).catch(() => undefined);
+    await q('DELETE FROM job_queue WHERE org_id = $1', [orgId]).catch(() => undefined);
+    await q('DELETE FROM notifications WHERE org_id = $1', [orgId]).catch(() => undefined);
+    await q('DELETE FROM thread_reads WHERE parent_message_id = ANY($1)', [[threadRoot, hiddenRoot, hiddenReply]]).catch(() => undefined);
+    await q(`DELETE FROM messages WHERE org_id = $1 AND (id = ANY($2::text[]) OR content LIKE 'SHOULD_NOT_SEND_%')`, [orgId, createdIds]).catch(() => undefined);
+  }
+});

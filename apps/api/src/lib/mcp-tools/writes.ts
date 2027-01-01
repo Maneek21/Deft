@@ -361,6 +361,7 @@ export async function verifyParentMessageMatches(
         eq(messages.id, parentId),
         eq(messages.org_id, orgId),
         eq(messages.space_id, spaceId),
+        isNotHiddenMessageSql(messages.metadata),
       ),
     )
     .limit(1);
@@ -1363,7 +1364,7 @@ export async function postingOnlyTargetRefusal(
       const [parent] = await db
         .select({ space_id: messages.space_id })
         .from(messages)
-        .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
+        .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata)))
         .limit(1);
       // A thread outside its channels is answered exactly like a missing one,
       // so the answer names no room and says nothing about the message.
@@ -1490,7 +1491,7 @@ export async function sendMessage(
     const [parent] = await db
       .select({ id: messages.id, space_id: messages.space_id })
       .from(messages)
-      .where(and(eq(messages.id, target.thread_id), eq(messages.org_id, ctx.org_id)))
+      .where(and(eq(messages.id, target.thread_id), eq(messages.org_id, ctx.org_id), isNotHiddenMessageSql(messages.metadata)))
       .limit(1);
     // A thread in a space this employee cannot access is reported exactly
     // like a missing one (no space id).
