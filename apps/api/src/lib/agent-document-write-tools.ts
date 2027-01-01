@@ -87,7 +87,7 @@ import { createNoteDocumentInTx, deftyUserId } from './legacy-notes.js';
 import { linkToolImagesInTx, ToolImageChanged, toolImages } from './note-tool-images.js';
 import { knownAppName } from './person-app-name.js';
 import { buildInitialSpreadsheetFromToolParams, WRITE_SHEET_CELLS_TOOL } from './sheet-agent-tools.js';
-import { applySheetOpsToSnapshot, INVALID_SHEET_OPS_COPY, parseSheetEditOps, SheetEditRefused, type SheetEditOp } from './sheet-edit.js';
+import { applySheetOpsForWrite, INVALID_SHEET_OPS_COPY, parseSheetEditOps, SheetEditRefused, type SheetEditOp } from './sheet-edit.js';
 import { nullCharacterRefusal } from './null-character.js';
 import { readCurrentSheet } from './sheets.js';
 import { sheetsEnabled } from './sheets-flag.js';
@@ -559,7 +559,7 @@ export async function decideSheetEdit(i: {
   const current = await readCurrentSheet(i.orgId, call.documentId);
   if (!current) return { kind: 'refuse', reply: { error: 'This spreadsheet can\'t be edited right now', code: 'INVALID_CONTENT' } };
   try {
-    applySheetOpsToSnapshot(current.snapshot, call.ops, 'preview', current.timeZone);
+    applySheetOpsForWrite(current.snapshot, call.ops, 'preview');
   } catch (error) {
     if (error instanceof SheetEditRefused) {
       return { kind: 'refuse', reply: { error: error.message, code: error.code } };
