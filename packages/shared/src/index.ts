@@ -13,6 +13,7 @@ export * from './message-limits';
 export * from './slack-payload';
 export * from './task-view-config';
 export * from './task-place';
+export * from './task-sizes';
 export * from './appearance';
 export * from './memory-scope';
 export * from './project-health';

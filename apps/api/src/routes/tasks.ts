@@ -684,7 +684,7 @@ type TaskTableCursorRow = {
 
 /** The sort keys that are names in lower case. PostgreSQL gives their cursor values: JavaScript lowers some letters differently. */
 function nameKeys(keys: TableOrderKey[]): TableOrderKey[] {
-  return keys.filter((key) => !key.group && ['title', 'assignee', 'labels', 'project'].includes(key.field));
+  return keys.filter((key) => !key.group && ['title', 'assignee', 'labels', 'project', 'estimation'].includes(key.field));
 }
 
 function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey, keys: TableOrderKey[]): string | number | null {
@@ -696,9 +696,8 @@ function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey, keys: Ta
     case 'priority': return ({ p0: 0, p1: 1, p2: 2, p3: 3 } as const)[task.priority];
     case 'start_date': return task.start_date ? new Date(task.start_date).toISOString() : null;
     case 'due_date': return task.due_date ? new Date(task.due_date).toISOString() : null;
-    case 'estimation': return task.estimation == null ? null : String(task.estimation);
     case 'updated_at': return new Date(task.updated_at).toISOString();
-    case 'title': case 'assignee': case 'labels': case 'project':
+    case 'title': case 'assignee': case 'labels': case 'project': case 'estimation':
       return task.name_cursor_values?.[nameKeys(keys).indexOf(key)] ?? null;
   }
 }
@@ -775,8 +774,8 @@ taskRoutes.get('/table', async (c) => {
       // Due-date groups and filters depend on the viewer's day, so a cursor
       // from another timezone (or from before midnight) is not reused.
       days: query.group?.field === 'due_date' || query.due ? days : null,
-      // Estimation cursors carry stored text; invalidate only older estimation cursors.
-      ...(keys.some((key) => key.field === 'estimation') ? { estimationText: true } : {}),
+      // Estimation cursors carry size-ranked keys; invalidate only older estimation cursors.
+      ...(keys.some((key) => key.field === 'estimation') ? { estimationOrder: 'size_v1' } : {}),
     });
     const cursorValues = decodedCursor?.values ?? null;
     if (decodedCursor && decodedCursor.signature !== cursorSignature) {
@@ -826,7 +825,7 @@ taskRoutes.get('/table', async (c) => {
         ? sql<string | number | null>`${tableOrderExpression({ ...query.group, group: true }, days)}`
         : sql<string | number | null>`null`,
       name_cursor_values: names.length
-        ? sql<Array<string | null>>`array[${sql.join(names.map((key) => tableOrderExpression(key, days)), sql`, `)}]::text[]`
+        ? sql<Array<string | null>>`array[${sql.join(names.map((key) => sql`(${tableOrderExpression(key, days)}) collate "default"`), sql`, `)}]::text[]`
         : sql<null>`null`,
     })
       .from(tasks)

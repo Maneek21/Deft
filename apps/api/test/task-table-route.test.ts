@@ -119,51 +119,88 @@ test('table route rejects a project outside the active organization', async () =
   assert.equal(response.status, 404);
 });
 
-test('table route paginates text and numeric estimations in both directions without skips or duplicates', async () => {
+test('table route paginates size-ordered estimations in both directions with nulls, ties, legacy values, and multi-key sorts', async () => {
   const estProjectId = crypto.randomUUID();
-  const sizes: Array<string | null> = ['xs', 's', 'm', 'l', 'xl', '2', '02', null];
+  const fixtures: Array<{ number: number; title: string; estimation: string | null }> = [
+    { number: 1, title: 'T-xs', estimation: 'xs' },
+    { number: 2, title: 'T-s', estimation: 's' },
+    { number: 3, title: 'T-m-upper', estimation: 'M' },
+    { number: 4, title: 'T-m-lower', estimation: 'm' },
+    { number: 5, title: 'T-l', estimation: 'l' },
+    { number: 6, title: 'T-xl', estimation: 'XL' },
+    { number: 7, title: 'T-2', estimation: '2' },
+    { number: 8, title: 'T-02', estimation: '02' },
+    { number: 9, title: 'T-alpha', estimation: 'alpha' },
+    { number: 10, title: 'T-beta', estimation: 'Beta' },
+    { number: 11, title: 'T-none-1', estimation: null },
+    { number: 12, title: 'T-none-2', estimation: null },
+  ];
   await withClient(async (client) => {
     await client.query(
       `INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter) VALUES ($1, $2, 'Size Project', 'SIZ', $3, $4)`,
-      [estProjectId, ORG_ID, USER_ID, sizes.length],
+      [estProjectId, ORG_ID, USER_ID, fixtures.length],
     );
-    for (let i = 0; i < sizes.length; i += 1) {
+    for (const item of fixtures) {
       await client.query(
         `INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, estimation, created_by, is_deleted)
          VALUES ($1, $2, $3, $4, $5, 'todo', 'p2', $6, $7, false)`,
-        [crypto.randomUUID(), ORG_ID, estProjectId, i + 1, `Sized ${sizes[i] ?? 'none'}`, sizes[i], USER_ID],
+        [crypto.randomUUID(), ORG_ID, estProjectId, item.number, item.title, item.estimation, USER_ID],
       );
     }
   });
-  try {
-    for (const [sort, orderSql] of [
-      ['estimation:asc:last', 'estimation ASC NULLS LAST, id ASC'],
-      ['estimation:desc:last', 'estimation DESC NULLS LAST, id ASC'],
-      ['estimation:asc:first', 'estimation ASC NULLS FIRST, id ASC'],
-      ['estimation:desc:first', 'estimation DESC NULLS FIRST, id ASC'],
-    ] as const) {
-      const expected = await withClient(async (client) =>
-        (await client.query(`SELECT id FROM tasks WHERE project_id = $1 ORDER BY ${orderSql}`, [estProjectId])).rows.map((r) => r.id as string),
-      );
-      const seen: string[] = [];
-      let cursor: string | null = null;
-      let pages = 0;
-      for (let step = 0; step < 10; step += 1) {
-        const qs = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
-        const res = await app.request(`/api/tasks/table?project_id=${estProjectId}&sort=${sort}&page_size=3${qs}`);
-        assert.equal(res.status, 200, `${sort} page ${step + 1}`);
-        const body = await res.json() as { data: Array<{ id: string }>; total: number; next_cursor: string | null };
-        assert.equal(body.total, sizes.length);
-        seen.push(...body.data.map((task) => task.id));
-        pages += 1;
-        cursor = body.next_cursor;
-        if (!cursor) break;
-      }
-      assert.equal(cursor, null, `${sort} finished`);
-      assert.ok(pages >= 3, `${sort} spans multiple pages`);
-      assert.equal(new Set(seen).size, sizes.length, `${sort} visits every task once`);
-      assert.deepEqual(seen, expected, `${sort} matches SQL text order`);
+  const paginate = async (sort: string, pageSize = 3) => {
+    const rows: Array<{ id: string; number: number; title: string; estimation: string | null }> = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    for (let step = 0; step < 20; step += 1) {
+      const qs = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
+      const res = await app.request(`/api/tasks/table?project_id=${estProjectId}&sort=${encodeURIComponent(sort)}&page_size=${pageSize}${qs}`);
+      assert.equal(res.status, 200, `${sort} page ${step + 1}`);
+      const body = await res.json() as {
+        data: Array<{ id: string; number: number; title: string; estimation: string | null }>;
+        total: number;
+        next_cursor: string | null;
+      };
+      assert.equal(body.total, fixtures.length);
+      rows.push(...body.data);
+      pages += 1;
+      cursor = body.next_cursor;
+      if (!cursor) break;
     }
+    assert.equal(cursor, null, `${sort} finished`);
+    assert.ok(pages >= 4, `${sort} spans multiple pages`);
+    assert.equal(new Set(rows.map((r) => r.id)).size, fixtures.length, `${sort} visits every task once`);
+    return rows;
+  };
+  try {
+    const ascKnownThenOther = ['xs', 's', 'm', 'm', 'l', 'xl', '02', '2', 'alpha', 'beta'];
+    const descKnownThenOther = ['xl', 'l', 'm', 'm', 's', 'xs', 'beta', 'alpha', '2', '02'];
+    const norm = (rows: Array<{ estimation: string | null }>) => rows.map((r) => (r.estimation ? r.estimation.toLowerCase() : null));
+
+    assert.deepEqual(norm(await paginate('estimation:asc:last')), [...ascKnownThenOther, null, null], 'asc:last');
+    assert.deepEqual(norm(await paginate('estimation:desc:last')), [...descKnownThenOther, null, null], 'desc:last');
+    assert.deepEqual(norm(await paginate('estimation:asc:first')), [null, null, ...ascKnownThenOther], 'asc:first');
+    assert.deepEqual(norm(await paginate('estimation:desc:first')), [null, null, ...descKnownThenOther], 'desc:first');
+
+    // Multi-key pagination: ties ('M'/'m' and null/null) break stably by secondary number:asc:last across page boundaries.
+    const multiDesc = await paginate('estimation:desc:last,number:asc:last', 2);
+    assert.deepEqual(
+      multiDesc.map((r) => r.title),
+      ['T-xl', 'T-l', 'T-m-upper', 'T-m-lower', 'T-s', 'T-xs', 'T-beta', 'T-alpha', 'T-2', 'T-02', 'T-none-1', 'T-none-2'],
+      'multi-key desc:last,number:asc:last preserves stable tie order',
+    );
+    const multiAsc = await paginate('estimation:asc:first,number:desc:last', 2);
+    assert.deepEqual(
+      multiAsc.map((r) => r.title),
+      ['T-none-2', 'T-none-1', 'T-xs', 'T-s', 'T-m-lower', 'T-m-upper', 'T-l', 'T-xl', 'T-02', 'T-2', 'T-alpha', 'T-beta'],
+      'multi-key asc:first,number:desc:last preserves stable tie order',
+    );
+    const multiTitle = await paginate('estimation:asc:last,title:asc:last', 2);
+    assert.deepEqual(
+      multiTitle.map((r) => r.title),
+      ['T-xs', 'T-s', 'T-m-lower', 'T-m-upper', 'T-l', 'T-xl', 'T-02', 'T-2', 'T-alpha', 'T-beta', 'T-none-1', 'T-none-2'],
+      'multi-key estimation + title paginates cleanly across mixed text collations',
+    );
   } finally {
     await withClient(async (client) => {
       await client.query(`DELETE FROM tasks WHERE project_id = $1`, [estProjectId]);
@@ -173,7 +210,7 @@ test('table route paginates text and numeric estimations in both directions with
 });
 
 test('pre-change estimation cursor returns INVALID_CURSOR while other sort cursors remain valid', async () => {
-  const sig = (keys: Array<{ field: string; direction: string; nulls: string }>) => JSON.stringify({
+  const sig = (keys: Array<{ field: string; direction: string; nulls: string }>, extra: Record<string, unknown> = {}) => JSON.stringify({
     projectId: PROJECT_ID,
     mine: false,
     personId: null,
@@ -186,15 +223,18 @@ test('pre-change estimation cursor returns INVALID_CURSOR while other sort curso
     dateTo: null,
     keys,
     days: null,
+    ...extra,
   });
 
-  const oldEstCursor = encodeTaskTableCursor(
-    sig([{ field: 'estimation', direction: 'asc', nulls: 'last' }, { field: 'id', direction: 'asc', nulls: 'last' }]),
-    [null, '00000000-0000-0000-0000-000000000000'],
-  );
-  const estRes = await app.request(`/api/tasks/table?project_id=${PROJECT_ID}&sort=estimation:asc:last&page_size=2&cursor=${encodeURIComponent(oldEstCursor)}`);
-  assert.equal(estRes.status, 400);
-  assert.equal(((await estRes.json()) as { code: string }).code, 'INVALID_CURSOR');
+  const estKeys = [{ field: 'estimation', direction: 'asc', nulls: 'last' }, { field: 'id', direction: 'asc', nulls: 'last' }];
+  for (const staleCursor of [
+    encodeTaskTableCursor(sig(estKeys), [null, '00000000-0000-0000-0000-000000000000']),
+    encodeTaskTableCursor(sig(estKeys, { estimationText: true }), ['m', '00000000-0000-0000-0000-000000000000']),
+  ]) {
+    const estRes = await app.request(`/api/tasks/table?project_id=${PROJECT_ID}&sort=estimation:asc:last&page_size=2&cursor=${encodeURIComponent(staleCursor)}`);
+    assert.equal(estRes.status, 400);
+    assert.equal(((await estRes.json()) as { code: string }).code, 'INVALID_CURSOR');
+  }
 
   const numCursor = encodeTaskTableCursor(
     sig([{ field: 'number', direction: 'desc', nulls: 'last' }, { field: 'id', direction: 'asc', nulls: 'last' }]),

@@ -1,6 +1,7 @@
 'use client';
 import { NativeMentionContent } from '@/components/native-mention-content';
 import { isComposingKey } from '@/lib/composing-key';
+import { TASK_SIZES } from '@deft/shared/task-sizes';
 import { AgentCommentText } from '@/components/agent-comment-text';
 import { onConnectionReturn } from '@/lib/connection-return';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
@@ -2415,9 +2416,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                 {/* Estimation */}
                 <FieldLabel>Size</FieldLabel>
                 <div role="group" aria-label="Size" className="flex min-h-8 flex-wrap items-center gap-1">
-                  {['XS', 'S', 'M', 'L', 'XL'].map((size) => (
-                    <button key={size} type="button" aria-pressed={task.estimation === size.toLowerCase()} onClick={() => handleFieldUpdate('estimation', size.toLowerCase())} className="deft-chip min-w-8 justify-center px-2">
-                      {size}
+                  {TASK_SIZES.map((size) => (
+                    <button key={size} type="button" aria-pressed={task.estimation?.trim().toLowerCase() === size} onClick={() => handleFieldUpdate('estimation', size)} className="deft-chip min-w-8 justify-center px-2">
+                      {size.toUpperCase()}
                     </button>
                   ))}
                   {task.estimation && (

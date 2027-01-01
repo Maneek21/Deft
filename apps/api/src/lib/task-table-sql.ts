@@ -2,6 +2,7 @@
 // GET /api/tasks/table and its CSV export both use it, so they cannot differ.
 import { eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { labels, projects, taskLabels, tasks, users } from '@deft/db/schema';
+import { TASK_SIZES } from '@deft/shared';
 import { assignedToUserSql, liveProjectSql } from './my-tasks.js';
 import { nameOrderSql } from './name-order.js';
 import { calendarDayInZone, dueDaySql, openTaskSql, overdueSql, resolveViewerTimezone } from './task-dates.js';
@@ -33,6 +34,18 @@ export async function tableDays(requestedTz: string | undefined, user: { id: str
   };
 }
 
+function estimationOrderSql(direction: 'asc' | 'desc'): SQL {
+  const knownPrefix = direction === 'desc' ? '1' : '0';
+  const otherPrefix = direction === 'desc' ? '0' : '1';
+  const cases = TASK_SIZES.map(
+    (size, index) => `when '${size}' then '${knownPrefix}:${String(index).padStart(2, '0')}'`,
+  ).join(' ');
+  return sql`(case
+    when ${tasks.estimation} is null or btrim(${tasks.estimation}) = '' then null
+    else case lower(btrim(${tasks.estimation})) ${sql.raw(cases)} else '${sql.raw(otherPrefix)}:' || lower(btrim(${tasks.estimation})) end
+  end) collate "C"`;
+}
+
 export function tableOrderExpression(key: TableOrderKey, days: TableDays): SQL {
   if (key.group && key.field === 'due_date') {
     // Earlier, Overdue, Today, Next 7 days, Later, No due date: by date, as the table shows them.
@@ -53,7 +66,7 @@ export function tableOrderExpression(key: TableOrderKey, days: TableDays): SQL {
     case 'assignee': return sql`lower(${users.name})`;
     case 'start_date': return sql`${tasks.start_date}`;
     case 'due_date': return sql`${tasks.due_date}`;
-    case 'estimation': return sql`${tasks.estimation}`;
+    case 'estimation': return estimationOrderSql(key.direction);
     case 'labels': return sql`(
       select lower(${nameOrderSql(labels.name)}) from ${taskLabels}
       inner join ${labels} on ${labels.id} = ${taskLabels.label_id}

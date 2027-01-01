@@ -28,6 +28,7 @@ import { SignOffMark } from '@/components/sign-off-mark';
 import type { SignOffMark as SignOffState } from '@/lib/task-sign-offs';
 import { chosenNow } from '@/lib/task-saves';
 import { PRIORITY_VISUALS, TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
+import { compareTaskEstimations, TASK_SIZES } from '@deft/shared/task-sizes';
 
 type Task = {
   id: string;
@@ -252,6 +253,11 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
         if (groupComparison) return viewConfig.groupBy?.direction === 'desc' ? -groupComparison : groupComparison;
       }
       for (const clause of configuredSorts.length ? configuredSorts : [primarySort]) {
+        if (clause.field === 'estimation') {
+          const cmp = compareTaskEstimations(a.estimation, b.estimation, clause.direction, clause.nulls ?? 'last');
+          if (cmp) return cmp;
+          continue;
+        }
         const left = sortValue(a, clause.field);
         const right = sortValue(b, clause.field);
         const cmp = typeof left === 'number' && typeof right === 'number'
@@ -772,7 +778,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                     style={{ color: task.estimation ? 'var(--on-surface-variant)' : 'var(--outline)' }}
                   >
                     <option value="">None</option>
-                    {['xs', 's', 'm', 'l', 'xl'].map((estimate) => <option key={estimate} value={estimate}>{estimate.toUpperCase()}</option>)}
+                    {TASK_SIZES.map((estimate) => <option key={estimate} value={estimate}>{estimate.toUpperCase()}</option>)}
                   </select>
                   {cellState(task.id, 'estimation')}
                   </div>
