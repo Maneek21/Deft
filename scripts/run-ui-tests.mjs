@@ -4,7 +4,7 @@
 //
 //   node scripts/run-ui-tests.mjs 1/4
 //
-// Part 4 is a dedicated solo part for the longest mounted file; parts 1-3 each
+// Part 4 runs the two task screen files together. Parts 1-3 each
 // receive a balanced set of pinned heavy files plus the remaining mounted and
 // non-mounted files dealt round-robin. ui-test-parts.test.mjs checks that the
 // parts add up to the full list.
@@ -17,9 +17,8 @@ import { fileURLToPath } from 'node:url';
 const webDir = fileURLToPath(new URL('../apps/web', import.meta.url));
 export const UI_TEST_PATTERN = 'src/ui-tests/**/*.test.{ts,tsx}';
 
-// Large mounted files (by size) are spread across parts 1-3, while
-// task-screens-mounted.test.ts runs alone in part 4 so it runs without CPU
-// contention.
+// Keep part 4 for the two task screen files so they can run in parallel
+// within the same CPU limit as the other parts.
 export const PINNED_PARTS = [
   [
     'chat-emoji-text-mounted.test.ts',
@@ -46,6 +45,7 @@ export const PINNED_PARTS = [
     'chat-hands-mounted.test.ts',
   ],
   [
+    'task-changes-mounted.test.ts',
     'task-screens-mounted.test.ts',
   ],
 ];

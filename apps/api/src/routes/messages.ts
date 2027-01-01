@@ -8,6 +8,7 @@ import { hasReservedPrivateDeftyMetadata, isPrivateDeftySpace, privateDeftySpace
 import { deftyConversationAudience, peopleVisibleToAudience, roomReadableByAudience } from '../lib/defty-audience.js';
 import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardError } from '../lib/native-chat-forward.js';
 import { z } from 'zod';
+import { postgresTextSchema } from '../lib/input-text.js';
 import { eq, and, or, asc, desc, lt, ne, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { againAfterDeadlock } from '../lib/deadlock.js';
@@ -51,7 +52,7 @@ export { storeLinkPreviews } from '../lib/announce-chat-message.js';
 export const messageRoutes = new Hono();
 
 const sendMessageSchema = z.object({
-  content: z.string().min(1),
+  content: postgresTextSchema.min(1),
   parent_id: z.string().optional(),
   file_ids: z.array(z.string().min(1)).max(MAX_MESSAGE_ATTACHMENTS).optional(),
   /** Documents posted with the message (F13): at most five, each one the poster can open. */
@@ -734,7 +735,7 @@ messageRoutes.patch('/:id', async (c) => {
   const messageId = c.req.param('id');
   const body = await c.req.json();
   if (isMessageTooLong(body?.content)) return c.json(MESSAGE_TOO_LONG_RESPONSE, 400);
-  const edit = z.object({ content: z.string().min(1).max(MAX_MESSAGE_CONTENT_LENGTH) }).safeParse(body);
+  const edit = z.object({ content: postgresTextSchema.min(1).max(MAX_MESSAGE_CONTENT_LENGTH) }).safeParse(body);
   if (!edit.success) return c.json({ error: 'Valid message content required', code: 'VALIDATION_ERROR' }, 400);
   const { content } = edit.data;
   if (nativeMentionsEnabled()) {
@@ -838,7 +839,7 @@ messageRoutes.post('/:id/reactions', async (c) => {
     const body = await c.req.json();
     const { emoji } = body;
 
-    if (!emoji || typeof emoji !== 'string') {
+    if (!emoji || !postgresTextSchema.safeParse(emoji).success) {
       return c.json({ error: 'Emoji required', code: 'VALIDATION_ERROR' }, 400);
     }
 

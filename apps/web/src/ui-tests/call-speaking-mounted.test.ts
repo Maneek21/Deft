@@ -29,10 +29,13 @@ window.AudioContext = class extends RealAudioContext {
 };
 
 window.audioCount = 0;
+window.players = [];
 window.Audio = new Proxy(window.Audio, {
   construct(Audio, args) {
     window.audioCount++;
-    return new Audio(...args);
+    const player = new Audio(...args);
+    window.players.push(player);
+    return player;
   },
 });
 
@@ -344,6 +347,30 @@ test('leaving while loud clears the ring, keeps others working, and rejoining wi
     (window as any).replacement.setLoud(false);
     (window as any).replacement.stop();
   });
+});
+
+test('a second stream replaces the sound and leaving detaches every player', async (t) => {
+  const call = await aCall(t);
+  await call.join('ada', false);
+  await call.join('ben', true);
+  await call.waitUntil('ada', 'Ben is speaking', (s) => s.speaking.ben === true);
+  const playing = await call.on('ada', async () => {
+    const w = window as any;
+    const peer = w.call.getStreams().peers.get('ben');
+    w.replacement = await w.makeToneStream(true);
+    peer.emit('stream', w.replacement.stream);
+    peer.emit('stream', new MediaStream()); // A stream without sound must leave the microphone alone.
+    const sources = w.players.map((p: HTMLAudioElement) => p.srcObject).filter(Boolean);
+    return { count: sources.length, replaced: sources[0] === w.replacement.stream };
+  });
+  assert.deepEqual(playing, { count: 1, replaced: true });
+  await call.leave('ada');
+  assert.equal(await call.on('ada', () => {
+    const w = window as any;
+    const detached = w.players.every((p: HTMLAudioElement) => p.paused && p.srcObject === null);
+    w.replacement.stop();
+    return detached;
+  }), true);
 });
 
 test('leaving the call and unmounting stop animation frames and close the audio context', async (t) => {

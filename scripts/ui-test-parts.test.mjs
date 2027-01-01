@@ -21,9 +21,12 @@ test('the parts together are the full list, each file once', () => {
   assert.deepEqual(parts.flat().sort(), onDisk);
 });
 
-test('part 4 is dedicated to task-screens-mounted.test.ts', () => {
+test('part 4 runs both task screen files together', () => {
   const parts = uiTestParts();
-  assert.deepEqual(parts[3], ['src/ui-tests/task-screens-mounted.test.ts']);
+  assert.deepEqual(parts[3], [
+    'src/ui-tests/task-changes-mounted.test.ts',
+    'src/ui-tests/task-screens-mounted.test.ts',
+  ]);
 });
 
 test('every pinned file exists on disk and is named once', () => {

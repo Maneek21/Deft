@@ -6,7 +6,7 @@ import { Hono } from 'hono';
 import pg from 'pg';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 import { settleMessageAlerts } from './fixtures/message-alerts.js';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
 import { requestLogger } from '../src/lib/request-logger.js';
 import { contentFreeErrorHandler } from '../src/lib/content-free-error-handler.js';
 
@@ -113,9 +113,12 @@ test('native writes, agent replies and failed writes never log customer content'
     assert.ok(profiles.some(row => row.event === 'attention_projection' && row.projected_items > 0));
 
     assert.equal((await send(`/api/messages/${space}`, { content: 123, invalid_body: markers['failed-body'] })).status, 400);
-    // PostgreSQL rejects NUL in text. Drizzle wraps it with the SQL parameters,
-    // so the existing route's catch would print the marker without the fix.
-    assert.equal((await send(`/api/messages/${space}`, { content: `${markers['database-error']}\u0000` })).status, 500);
+    assert.equal((await send(`/api/messages/${space}`, { content: `${markers['failed-body']}\u0000` })).status, 400);
+    // Exercise the route's error log even when text validation keeps bad input away from the database.
+    const write = t.mock.method(db, 'transaction', async () => { throw new Error(markers['database-error']); });
+    try {
+      assert.equal((await send(`/api/messages/${space}`, { content: markers.chat })).status, 500);
+    } finally { write.mock.restore(); }
     assert.equal((await send('/throw', markers)).status, 500);
     assert.ok(output.some(line => line.includes('Failed to send message')), 'exercise the real route error log');
     assert.ok(output.some(line => line.includes('[agent-reply]')), 'exercise worker logs');

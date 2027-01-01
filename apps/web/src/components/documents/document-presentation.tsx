@@ -255,6 +255,7 @@ function SlideTableCellParts({ parts, sessionScope }: {
               <div className="flex items-start gap-1.5 font-medium min-[728px]:gap-2">
                 <span aria-hidden="true" className="shrink-0 text-[var(--on-surface-variant)]">{part.open ? '\u25BE' : '\u25B8'}</span>
                 <span className="min-w-0 flex-1"><Runs runs={part.runs} /></span>
+                <span className="sr-only">{part.open ? ' Expanded' : ' Collapsed'}</span>
               </div>
               {showBody && (
                 <div className="ml-1.5 border-l border-[var(--outline-variant)] pl-2.5 min-[728px]:ml-2 min-[728px]:pl-3">
@@ -368,6 +369,7 @@ function Blocks({ blocks, sessionScope }: { blocks: readonly SlideBlock[]; sessi
               <p className="m-0 flex items-start gap-2 font-medium">
                 <span aria-hidden="true" className="shrink-0 text-[var(--on-surface-variant)]">{block.open ? '\u25BE' : '\u25B8'}</span>
                 <span className="min-w-0 flex-1"><Runs runs={block.runs} /></span>
+                <span className="sr-only">{block.open ? ' Expanded' : ' Collapsed'}</span>
               </p>
               {showBody && (
                 <div className="ml-2 space-y-2 border-l border-[var(--outline-variant)] pl-3.5 min-[728px]:ml-3 min-[728px]:space-y-3 min-[728px]:pl-5">

@@ -10,7 +10,7 @@
 // uploaded image is readable to viewers and commenters only once the
 // document's next store confirms it is in the content, which can take up to a
 // minute while people are editing. So a 404 is not taken as broken at once:
-// the view shows "Image is loading" and tries again, for about 90 s; only
+// the view says the image is unavailable and retries for about 90 s; only
 // then does it say "Image not available". Any other refusal says so at once.
 //
 // Every retry goes through one backoff (IMAGE_RETRY_STEPS_MS): after the n-th
@@ -196,11 +196,12 @@ function FileImage({ fileId, name, editor }: { fileId: string; name: string; edi
     return <img src={phase.url} alt={name} className="max-w-full rounded-lg" />;
   }
   if (phase.kind === 'unavailable') return <Unavailable />;
+  const retrying = phase.kind === 'waiting' ? 'Image unavailable. Retrying…' : null;
   return (
-    <span role="status" aria-label={phase.kind === 'waiting' ? 'Image is loading' : `Loading ${name}`}
-      className="flex h-24 w-40 max-w-full items-center justify-center rounded-lg text-[12px]"
+    <span role="status" aria-label={retrying ?? `Loading ${name}`}
+      className="flex h-24 w-40 max-w-full items-center justify-center rounded-lg px-2 text-center text-[12px]"
       style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)' }}>
-      {phase.kind === 'waiting' ? 'Image is loading' : null}
+      {retrying}
     </span>
   );
 }
