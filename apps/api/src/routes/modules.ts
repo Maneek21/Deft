@@ -96,6 +96,9 @@ const recordInput = ModuleRecordDataSchema.refine(data => Object.values(data).ev
   Array.isArray(value) ? value.every(item => !item.includes('\0')) : typeof value !== 'string' || !value.includes('\0')
 ), 'Record text cannot contain a null character');
 
+// Keep the shared batch limits and validate each row like a single record.
+const importRows = ModuleImportPreviewRequestSchema.shape.rows.pipe(z.array(recordInput));
+
 const createBodySchema = z.strictObject({
   collection_key: ModuleKeySchema,
   data: recordInput,
@@ -755,7 +758,7 @@ moduleRoutes.post('/:slug/import/preview', async (c) => {
   try {
     const actor = actorFromContext(c);
     const installation = await getModuleInstallation(actor, { slug: ModuleSlugSchema.parse(c.req.param('slug')) });
-    const body = ModuleImportPreviewRequestSchema.omit({ module_id: true }).parse(await c.req.json().catch(() => null));
+    const body = ModuleImportPreviewRequestSchema.omit({ module_id: true }).extend({ rows: importRows }).parse(await c.req.json().catch(() => null));
     return c.json(await previewModuleImport(actor, { ...body, module_id: installation.module_id }));
   } catch (error) { return moduleFailure(c, error); }
 });
@@ -763,7 +766,7 @@ moduleRoutes.post('/:slug/import/commit', async (c) => {
   try {
     const actor = actorFromContext(c);
     const installation = await getModuleInstallation(actor, { slug: ModuleSlugSchema.parse(c.req.param('slug')) });
-    const body = ModuleImportCommitRequestSchema.omit({ module_id: true }).parse(await c.req.json().catch(() => null));
+    const body = ModuleImportCommitRequestSchema.omit({ module_id: true }).extend({ rows: importRows }).parse(await c.req.json().catch(() => null));
     return c.json(await commitModuleImport(actor, { ...body, module_id: installation.module_id }));
   } catch (error) { return moduleFailure(c, error); }
 });

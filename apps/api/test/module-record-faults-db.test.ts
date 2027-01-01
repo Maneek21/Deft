@@ -63,6 +63,24 @@ test('record creation and editing reject text containing a null character', { sk
   assert.deepEqual([added.status, edited.status], [400, 400]);
 });
 
+test('import preview and commit reject a null character before matching rows', { skip: !canRun }, async () => {
+  const { installation, as } = await workspace();
+  const send = as('owner');
+  const input = {
+    collection_key: 'loans', match_field: 'title', expected_manifest_digest: installation.manifest_digest,
+    rows: [{ title: 'private\0title' }],
+  };
+  const preview = await send('/import/preview', input);
+  const commit = await send('/import/commit', {
+    ...input, expected_preview_digest: installation.manifest_digest, idempotency_key: randomUUID(),
+  });
+  assert.deepEqual([preview.status, commit.status], [400, 400]);
+  for (const result of [preview, commit]) {
+    assert.equal(result.body.code, 'VALIDATION_ERROR');
+    assert.doesNotMatch(JSON.stringify(result.body), /private/);
+  }
+});
+
 test('the import preview says in plain words what is wrong with a row', { skip: !canRun }, async () => {
   const { installation, as } = await workspace();
   const preview = await as('member')('/import/preview', {
