@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { and, eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { tasks } from '@deft/db/schema';
+import { tasks, taskAssignees } from '@deft/db/schema';
 import { Hono } from 'hono';
 import pg from 'pg';
 
@@ -187,7 +187,9 @@ test('Home counts each visible project assignment once, including a second assig
   const before = await stats();
   await task();
   await share(await task({ assignee: other }));
-  await share(await task()); // Both primary and additional.
+  const both = await task();
+  await share(both); // Both primary and additional, with another person sharing the same task.
+  await c.query('INSERT INTO task_assignees(id,task_id,user_id) VALUES($1,$2,$3)', [randomUUID(), both, other]);
   const hidden = await task({ assignee: other });
   await c.query(`UPDATE tasks SET metadata = '{"visibility":"restricted"}' WHERE id = $1`, [hidden]);
   const after = await stats();
@@ -208,30 +210,35 @@ test('Home project counts on 3,000 tasks with 1,000 shared assignments', async (
   const row = (await read('/dashboard?tz=UTC')).projects.find((p: { id: string }) => p.id === id);
   assert.deepEqual([row.total_tasks, row.done_tasks, row.my_tasks], [3000, 3000, 2000]);
 
-  // Same grouped statement and visibility as Home. Change only the assignment predicate.
+  // Same visible tasks and counts with either the per-task lookup or the person's shared assignments read once.
   await c.query('SET jit = off');
   const session = drizzle(c);
-  const count = (shared: boolean) => session.select({
-    project_id: tasks.project_id,
-    total: sql<number>`count(*)::int`,
-    done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
-    mine: sql<number>`(count(*) filter (where ${shared ? assignedToUserSql(me) : eq(tasks.assignee_id, me)}))::int`,
-  }).from(tasks).where(and(
-    sql`${tasks.project_id} = any(${sql.param([id])}::text[])`,
-    eq(tasks.org_id, org), eq(tasks.is_deleted, false), visibleTaskSql(me, undefined, org),
-  )).groupBy(tasks.project_id);
+  const count = (once: boolean) => {
+    const mine = once
+      ? sql`${tasks.assignee_id} = ${me} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${me})`
+      : assignedToUserSql(me);
+    return session.select({
+      project_id: tasks.project_id,
+      total: sql<number>`count(*)::int`,
+      done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
+      mine: sql<number>`(count(*) filter (where ${mine}))::int`,
+    }).from(tasks).where(and(
+      sql`${tasks.project_id} = any(${sql.param([id])}::text[])`,
+      eq(tasks.org_id, org), eq(tasks.is_deleted, false), visibleTaskSql(me, undefined, org),
+    )).groupBy(tasks.project_id);
+  };
   await count(false);
   await count(true);
   const spy = t.mock.method(c, 'query');
-  const samples = { primary: [] as number[], shared: [] as number[] };
+  const samples = { exists: [] as number[], once: [] as number[] };
   for (let i = 0; i < 20; i++) {
-    for (const shared of i % 2 ? [true, false] : [false, true]) {
+    for (const once of i % 2 ? [true, false] : [false, true]) {
       const calls = spy.mock.callCount();
       const start = performance.now();
-      const rows = await count(shared);
-      samples[shared ? 'shared' : 'primary'].push(performance.now() - start);
+      const rows = await count(once);
+      samples[once ? 'once' : 'exists'].push(performance.now() - start);
       assert.equal(spy.mock.callCount() - calls, 1);
-      assert.deepEqual(rows, [{ project_id: id, total: 3000, done: 3000, mine: shared ? 2000 : 1000 }]);
+      assert.deepEqual(rows, [{ project_id: id, total: 3000, done: 3000, mine: 2000 }]);
     }
   }
   spy.mock.restore();
