@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import test, { after, before } from 'node:test';
+import test, { after, before, type TestContext } from 'node:test';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import type { Page } from 'playwright';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { takes44 } from '../../test/mounted/tap-area';
 
@@ -161,8 +162,8 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-type Options = { width?: number; height?: number; touch?: boolean; theme?: 'light' | 'dark'; at?: string; long?: boolean; recordOf?: 'loans' | 'items'; role?: string; status?: string; kit?: boolean; timeline?: boolean; packages?: boolean };
-async function open(t: any, scene: string, { width = 1440, height = 900, touch = false, theme = 'light', at, long, recordOf, role = 'member', status, kit, timeline, packages = kit }: Options = {}) {
+type Options = { width?: number; height?: number; touch?: boolean; theme?: 'light' | 'dark'; at?: string; long?: boolean; recordOf?: 'loans' | 'items'; role?: string; status?: string; kit?: boolean; timeline?: boolean; packages?: boolean; beforeMount?: (page: Page) => Promise<void> };
+async function open(t: TestContext, scene: string, { width = 1440, height = 900, touch = false, theme = 'light', at, long, recordOf, role = 'member', status, kit, timeline, packages = kit, beforeMount }: Options = {}) {
   const session = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -183,6 +184,7 @@ async function open(t: any, scene: string, { width = 1440, height = 900, touch =
     w.__deftTestParams = given.params;
   }, { data, scene, role, params: { slug: SLUG, collectionKey, ...(scene === 'record' ? { recordId: 'r1' } : {}) } });
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
+  if (beforeMount) await beforeMount(page);
   await page.addScriptTag({ content: packages ? jsApps : js });
   return { page, errors };
 }
@@ -491,18 +493,38 @@ for (const [width, theme] of [[1440, 'light'], [390, 'dark']] as const) test(`${
   assert.deepEqual(errors, []);
 });
 
+type ListQuestion = { what: 'list' | 'export'; body: Record<string, unknown> };
+type ListTestWindow = {
+  __deftApiOverride: (method: string, bare: string, full: string) => unknown;
+  __deftApiCalls: Array<{ body: string }>;
+  __deftLastPost: Record<string, unknown>;
+  __asked: ListQuestion[];
+  __savedViewsCalls: number;
+  __releaseSavedViews?: () => void;
+};
+
 /** Notes what each list and each export asks for: `[{ what, body }]`. */
-const noteListQuestions = (page: any, views: unknown[] = []) => page.evaluate((saved: any) => {
-  const w = window as any;
+const noteListQuestions = (
+  page: Page,
+  views: unknown[] = [],
+  { holdSavedViews = false }: { holdSavedViews?: boolean } = {},
+) => page.evaluate(({ saved, hold }: { saved: unknown[]; hold: boolean }) => {
+  const w = window as unknown as ListTestWindow;
   const rest = w.__deftApiOverride;
   w.__asked = [];
+  w.__savedViewsCalls = 0;
+  const savedViewsGate = hold ? new Promise<void>((resolve) => { w.__releaseSavedViews = resolve; }) : null;
   w.__deftApiOverride = (method: string, bare: string, full: string) => {
-    if (bare.endsWith('/saved-views')) return { body: { views: saved } };
+    if (bare.endsWith('/saved-views')) {
+      w.__savedViewsCalls += 1;
+      if (savedViewsGate) return savedViewsGate.then(() => ({ body: { views: saved } }));
+      return { body: { views: saved } };
+    }
     if (bare.endsWith('/records/query')) w.__asked.push({ what: 'list', body: w.__deftLastPost });
-    if (bare.endsWith('/records/export')) { w.__asked.push({ what: 'export', body: JSON.parse(w.__deftApiCalls.at(-1).body) }); return { status: 422, body: { error: 'No records match.', code: 'NOTHING_TO_EXPORT' } }; }
+    if (bare.endsWith('/records/export')) { w.__asked.push({ what: 'export', body: JSON.parse(w.__deftApiCalls.at(-1)!.body) }); return { status: 422, body: { error: 'No records match.', code: 'NOTHING_TO_EXPORT' } }; }
     return rest(method, bare, full);
   };
-}, views);
+}, { saved: views, hold: holdSavedViews });
 
 test('Export this list asks for the rows that are shown, not for a search that is typed but not shown yet', async (t) => {
   const { page, errors } = await open(t, 'workspace', { at: `/modules/${SLUG}/loans?view=all&q=Cam` });
@@ -532,23 +554,40 @@ test('Export this list asks for the rows that are shown, not for a search that i
 });
 
 test('Export this list asks what the list asks, also for a saved view from an older version of the app', async (t) => {
-  const { page, errors } = await open(t, 'workspace', { at: `/modules/${SLUG}/loans?saved=view-1` });
   // Its order is by a field that the app no longer has: the list leaves that out.
   const filters = [{ field: 'status', operator: 'eq', value: 'out' }];
-  await noteListQuestions(page, [{ id: 'view-1', installation_id: 'inst-1', module_id: MANIFEST.id, collection_key: 'loans', owner_user_id: 'u-priya', name: 'Old one',
-    config: { type: 'table', fields: ['title', 'gone_on'], filters, sort: { field: 'gone_on', direction: 'asc' } } }]);
-  // The page has asked for its saved views before: coming back to the window asks again.
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await page.locator('summary', { hasText: 'Old one' }).click();
-  await page.getByRole('button', { name: 'Export this list' }).click();
-  await page.waitForFunction(() => (window as any).__asked.some((one: any) => one.what === 'export'));
-  const asked = await page.evaluate(() => (window as any).__asked) as Array<{ what: string; body: Record<string, unknown> }>;
-  const { limit, ...list } = asked.findLast((one) => one.what === 'list')!.body;
-  assert.equal(limit, 50);
-  assert.deepEqual(list.filters, filters);
-  assert.equal('sort' in list, false);
-  assert.deepEqual(asked.at(-1)!.body, list);
-  assert.deepEqual(errors, []);
+  const oldView = {
+    id: 'view-1',
+    installation_id: 'inst-1',
+    module_id: MANIFEST.id,
+    collection_key: 'loans',
+    owner_user_id: 'u-priya',
+    name: 'Old one',
+    config: { type: 'table', fields: ['title', 'gone_on'], filters, sort: { field: 'gone_on', direction: 'asc' } },
+  };
+  const { page, errors } = await open(t, 'workspace', {
+    at: `/modules/${SLUG}/loans?saved=view-1`,
+    beforeMount: (p) => noteListQuestions(p, [oldView], { holdSavedViews: true }),
+  });
+  try {
+    await page.getByRole('heading', { level: 1 }).waitFor();
+    await page.waitForFunction(() => (window as unknown as ListTestWindow).__savedViewsCalls >= 1);
+    assert.equal(await page.evaluate(() => new URLSearchParams(location.search).get('saved')), 'view-1');
+    assert.equal(await page.locator('summary', { hasText: 'Old one' }).count(), 0);
+    await page.evaluate(() => (window as unknown as ListTestWindow).__releaseSavedViews!());
+    await page.locator('summary', { hasText: 'Old one' }).click();
+    await page.getByRole('button', { name: 'Export this list' }).click();
+    await page.waitForFunction(() => (window as unknown as ListTestWindow).__asked.some((one) => one.what === 'export'));
+    const asked = await page.evaluate(() => (window as unknown as ListTestWindow).__asked) as ListQuestion[];
+    const { limit, ...list } = asked.findLast((one) => one.what === 'list')!.body;
+    assert.equal(limit, 50);
+    assert.deepEqual(list.filters, filters);
+    assert.equal('sort' in list, false);
+    assert.deepEqual(asked.at(-1)!.body, list);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.evaluate(() => (window as unknown as ListTestWindow).__releaseSavedViews?.()).catch(() => {});
+  }
 });
 
 test('a list too long to export says so on screen, and nothing is saved', async (t) => {

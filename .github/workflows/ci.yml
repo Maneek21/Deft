@@ -371,16 +371,16 @@ jobs:
         name: Type check Web
         run: pnpm --filter @deft/web typecheck
 
-  # Two parts side by side. Type Check reads this job's one result, which is
+  # Four parts side by side. Type Check reads this job's one result, which is
   # success only when every part succeeded.
   typecheck-ui:
-    name: Shared UI (part ${{ matrix.part }}/2)
+    name: Shared UI (part ${{ matrix.part }}/4)
     runs-on: ubuntu-24.04
     needs: [release-scope, check-app-boundary, changes]
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3, 4]
     steps:
       - name: No code changed
         if: needs.changes.outputs.docs_only == 'true'
@@ -403,7 +403,7 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
       - if: needs.changes.outputs.docs_only != 'true'
         name: Test the shared look
-        run: node scripts/run-ui-tests.mjs ${{ matrix.part }}/2
+        run: node scripts/run-ui-tests.mjs ${{ matrix.part }}/4
 
   typecheck-web:
     name: Web lint and interactions
