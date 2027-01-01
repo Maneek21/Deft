@@ -72,7 +72,7 @@ import { usePageTitle } from '@/lib/use-page-title';
 import { useIsPhone } from '@/hooks/use-is-phone';
 import { getSocket } from '@/lib/socket';
 import { atMostOnceEvery } from '@/lib/at-most-once-a-second';
-import { documentTitleKeys, driveTreeKey, isNoAccess } from '@/lib/drive-actions';
+import { documentTitleKeys, driveTreeKey, isNoAccess, markDriveDeleteLanding } from '@/lib/drive-actions';
 import { LINKS_WORK_AGAIN } from '@/lib/drive-files';
 import { READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
 import { dropDocumentSession, openDocumentSession, type DocumentSession as Session } from '@/lib/collab-session';
@@ -1169,7 +1169,9 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       setMessage({ tone: 'warn', text: outcome.refusal.message });
       return;
     }
-    router.push(document.drive.name !== null ? `/drive/${encodeURIComponent(document.drive.id)}` : '/drive');
+    const target = document.drive.name !== null ? `/drive/${encodeURIComponent(document.drive.id)}` : '/drive';
+    markDriveDeleteLanding(target);
+    router.push(target);
   };
 
   // History compares with the live editor only while it is the one on screen (not the read-only copy).
