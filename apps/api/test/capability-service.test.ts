@@ -935,6 +935,32 @@ test('pinned App Run execution fails closed for unbound idempotency and ambiguou
   assert.equal(calls, 2);
 });
 
+test('aborting a pinned write after dispatch leaves its outcome unknown and never repeats it', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  let received: AbortSignal | undefined;
+  const provider = providerForRuntime({
+    resolveExecutable: async () => ({ connection }),
+    resolvePinnedExecutable: async () => ({ connection }),
+    executeTool: async (_config, _name, _input, signal) => {
+      calls++;
+      received = signal;
+      controller.abort();
+      throw new Error('reply unavailable');
+    },
+  });
+  const result = await provider.executePinned({
+    org_id: connection.org_id,
+    provider_instance_id: connection.id,
+    operation_name: 'send_email',
+    input: {},
+    signal: controller.signal,
+  });
+  assert.deepEqual(result, { status: 'indeterminate' });
+  assert.equal(calls, 1);
+  assert.equal(received, controller.signal);
+});
+
 test('reviewed dispatch pin rejects connector races and refreshed provider schema drift before execute', async () => {
   const stableDiscovery = discovery();
   const driftedDiscovery = discovery([legacyTool()], [providerTool({
