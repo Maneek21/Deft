@@ -75,6 +75,9 @@ before(async () => {
     `UPDATE tasks SET metadata = '{"visibility":"restricted"}' WHERE id = $1`,
     [`${run}-h${HIDDEN_NUM}`],
   );
+  // Old fixtures can leave a large primary index costed for only a few rows.
+  // Refresh task estimates without changing the estimates for the assignments.
+  await client.query('ANALYZE tasks (id)');
   // Ensure guest shares the team room with member so member's name is visible to guest.
   await client.query(
     `INSERT INTO space_members(id, space_id, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
