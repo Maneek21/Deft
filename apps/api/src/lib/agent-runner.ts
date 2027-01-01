@@ -322,6 +322,7 @@ If correction is needed, return {"verdict":"corrected","response":"the complete 
 The response field must answer the user directly. Never put reviewer commentary, an assessment of the answer, or a statement that it is valid in that field.`,
       }],
       orgConfig: orgConfig as any,
+      orgId,
     });
 
     return selectVerifiedResponse(response, verificationResult.text ?? '');
