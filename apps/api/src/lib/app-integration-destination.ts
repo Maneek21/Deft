@@ -10,7 +10,7 @@ export interface AppIntegrationDestinationPorts<Tx>{
  source:{resolve(caller:AppIntegrationSourceCaller,identity:AppIntegrationSourceIdentity,purpose:'transfer'):Promise<AppIntegrationSourceTarget>;
   read(caller:AppIntegrationSourceCaller,target:AppIntegrationSourceTarget,purpose:'transfer',signal?:AbortSignal):Promise<AppIntegrationSourceSnapshot>;
   guard(tx:Tx,caller:AppIntegrationSourceCaller,snapshot:AppIntegrationSourceSnapshot,purpose:'transfer'):Promise<void>};
- audience(tx:Tx,caller:AppIntegrationSourceCaller,destination:AppIntegrationDestination,taskDetails?:AppIntegrationTaskDetails):Promise<DestinationAudience>;
+ audience(tx:Tx,caller:AppIntegrationSourceCaller,destination:AppIntegrationDestination,taskDetails?:AppIntegrationTaskDetails,intent?:'create'):Promise<DestinationAudience>;
  /** Native owners read and lock current destination state in the same transaction.
   * Absent state preserves existing review digests. Never call an app under locks. */
  reviewState?(tx:Tx,caller:AppIntegrationSourceCaller,input:AppIntegrationDestinationReviewInput):Promise<DestinationReviewState|undefined>;
@@ -53,7 +53,7 @@ export function createAppIntegrationDestination<Tx>(ports:AppIntegrationDestinat
   async status(caller:AppIntegrationSourceCaller,request_id:string,signal?:AbortSignal){return (await statusWithSource(caller,request_id,signal)).result;},
   async commit(caller:AppIntegrationSourceCaller,raw:unknown,signal?:AbortSignal){const parsed=AppIntegrationDestinationCommitInputSchema.parse(raw),{request_id,review_digest,...input}=parsed;
    const requestDigest=appIntegrationSourceDigest([caller.org_id,caller.user_id,parsed]),snapshot=await read(caller,input,signal);
-   const result=await ports.transaction(async tx=>{await ports.source.guard(tx,caller,snapshot,'transfer');let audience=await ports.audience(tx,caller,input.destination,input.task_details);
+   const result=await ports.transaction(async tx=>{await ports.source.guard(tx,caller,snapshot,'transfer');let audience=await ports.audience(tx,caller,input.destination,input.task_details,'create');
     const old=await ports.receipt(tx,caller,request_id);if(old){if(old.request_digest!==requestDigest)throw conflict();await ports.visibleResult(tx,caller,old.result);current(caller,snapshot,signal);await ports.source.guard(tx,caller,snapshot,'transfer');return {...old.result,replayed:true};}
     const state=await ports.reviewState?.(tx,caller,input);
     const matches=(a:DestinationAudience,kind:'current'|'legacy')=>(kind==='current'?reviewDigest(caller,input,snapshot,a.identity,state):a.legacy_identity!==undefined?reviewDigest(caller,input,snapshot,a.legacy_identity,state):null)===review_digest;
