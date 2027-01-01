@@ -16,6 +16,8 @@ type McpTool = {
   description?: string;
 };
 
+type ToolChoice = { is_disabled: boolean } | { tier: 'auto' | 'quick' | 'full' };
+
 type McpToolOverride = {
   id: string;
   tool_name: string;
@@ -84,6 +86,26 @@ function transportLabel(t: string): string {
   return t;
 }
 
+function canonicalMcpToolName(toolName: string): string {
+  if (!toolName.startsWith('mcp__')) return toolName;
+  const separator = toolName.indexOf('__', 'mcp__'.length);
+  return separator >= 0 ? toolName.slice(separator + 2) : toolName;
+}
+
+function isMcpToolAllowed(enabledTools: string[] | null | undefined, toolName: string): boolean {
+  if (enabledTools === null || enabledTools === undefined) return true;
+  return enabledTools.some((configuredName) => canonicalMcpToolName(configuredName) === toolName);
+}
+
+function originalToolName(tool: McpTool) {
+  return typeof tool.originalName === 'string' && tool.originalName.trim() ? tool.originalName : undefined;
+}
+
+function choiceLabel(choice: ToolChoice) {
+  if ('is_disabled' in choice) return choice.is_disabled ? 'Disable' : 'Enable';
+  return TRUST_TIER_OPTIONS.find(option => option.value === choice.tier)?.label;
+}
+
 export default function IntegrationsPage() {
 
   // MCP state
@@ -101,6 +123,7 @@ export default function IntegrationsPage() {
   const detailRequest = useRef<Record<string, number>>({});
   // A change on its way: the switches wait for it, whatever is read in the meantime.
   const [writing, setWriting] = useState<Record<string, boolean>>({});
+  const [pending, setPending] = useState<Record<string, { name: string; choice: ToolChoice } | undefined>>({});
   const expandedNow = useRef<string | null>(null);
   expandedNow.current = expandedMcp;
   const [mcpPrefill, setMcpPrefill] = useState<{
@@ -202,15 +225,31 @@ export default function IntegrationsPage() {
     if (expandedMcp === id) setExpandedMcp(null);
   };
 
-  const handleToolOverride = async (connectionId: string, toolName: string, update: { trust_tier_override?: string | null; is_disabled?: boolean }) => {
+  const handleToolOverride = async (conn: McpConnection, tool: McpTool, choice: ToolChoice) => {
+    const connectionId = conn.id;
     if (writing[connectionId] || details[connectionId]?.stale) return;
     setWriting(prev => ({ ...prev, [connectionId]: true }));
     changing(connectionId);
+    const original = originalToolName(tool);
+    const toolName = original ?? tool.name;
+    const update = 'tier' in choice
+      ? { trust_tier_override: choice.tier === conn.default_trust_tier ? null : choice.tier }
+      : choice;
+    const body = original ? { ...update, name_is_original: true } : update;
     const saved = await send(api.fetch(`/api/mcp-connections/${connectionId}/tools/${encodeURIComponent(toolName)}`, {
       method: 'PUT',
-      body: JSON.stringify({ ...update, name_is_original: true }),
+      body: JSON.stringify(body),
     }));
-    const once = `connection-tool:${connectionId}:${toolName}`;
+    const once = `connection-tool:${connectionId}:${tool.name}`;
+    if (!saved.ok && saved.code === 'AMBIGUOUS_TOOL_NAME') {
+      // The refreshed list may include a similarly named tool. Keep the
+      // choice visible but never replay a write without confirmation.
+      setPending(prev => ({ ...prev, [connectionId]: { name: tool.name, choice } }));
+      await handleRefreshTools(connectionId);
+      setWriting(prev => ({ ...prev, [connectionId]: false }));
+      return;
+    }
+    if (saved.ok) setPending(prev => prev[connectionId]?.name === tool.name ? { ...prev, [connectionId]: undefined } : prev);
     if (!saved.ok) failed(connectionId, once, 'Could not change the tool.', saved.reason);
     else withdrawToast(once);
     // What was read while it was being saved is the old state.
@@ -349,6 +388,9 @@ export default function IntegrationsPage() {
               const tools = conn.tools_cache || [];
               const loadingAction = actionLoading[conn.id];
               const detail = details[conn.id];
+              const unsaved = pending[conn.id];
+              const refreshed = unsaved && tools.find(tool =>
+                tool.name === unsaved.name && originalToolName(tool) === canonicalMcpToolName(unsaved.name));
 
               return (
                 <div
@@ -468,6 +510,24 @@ export default function IntegrationsPage() {
                         />
                       )}
 
+                      {unsaved && !detail?.failed?.refused && (
+                        <div role="status" className="my-2 flex flex-wrap items-center gap-2 text-sm [overflow-wrap:anywhere]">
+                          <span>
+                            Not saved. You chose {choiceLabel(unsaved.choice)} for {unsaved.name}.
+                            {!refreshed && !writing[conn.id] && ' Refresh the list of tools and choose again.'}
+                          </span>
+                          {refreshed && !detail?.failed && !detail?.stale && !writing[conn.id] && (
+                            <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm"
+                              onClick={() => handleToolOverride(conn, refreshed, unsaved.choice)}>
+                              Apply choice
+                            </button>
+                          )}
+                          <button type="button" className="deft-btn deft-btn-ghost deft-btn-sm"
+                            onClick={() => setPending(prev => ({ ...prev, [conn.id]: undefined }))}>
+                            Dismiss
+                          </button>
+                        </div>
+                      )}
                       {tools.length === 0 ? (
                         <p className="text-[12px] py-2" style={{ color: 'var(--muted)' }}>
                           No tools discovered yet. Click &quot;Refresh&quot; to discover tools.
@@ -477,10 +537,11 @@ export default function IntegrationsPage() {
                       ) : (
                         <div className="space-y-1">
                           {tools.map((tool) => {
+                            const matchName = originalToolName(tool) ?? canonicalMcpToolName(tool.name);
                             const override = detail.overrides?.find(
-                              (item) => item.tool_name === (tool.originalName ?? tool.name),
+                              (item) => item.tool_name === matchName,
                             );
-                            const isDisabled = override?.is_disabled ?? false;
+                            const isDisabled = !isMcpToolAllowed(conn.enabled_tools, matchName) || Boolean(override?.is_disabled);
                             const tierOverride = override?.trust_tier_override ?? null;
 
                             return (
@@ -497,7 +558,7 @@ export default function IntegrationsPage() {
                                   disabled={!!detail.failed}
                                   aria-disabled={!!(detail.failed || detail.stale || writing[conn.id])}
                                   aria-label={tool.name}
-                                  onClick={() => handleToolOverride(conn.id, tool.originalName ?? tool.name, { is_disabled: !isDisabled })}
+                                  onClick={() => handleToolOverride(conn, tool, { is_disabled: !isDisabled })}
                                   className="deft-control deft-control-sm flex flex-shrink-0 items-center justify-center"
                                   title={isDisabled ? 'Enable tool' : 'Disable tool'}
                                 >
@@ -532,9 +593,7 @@ export default function IntegrationsPage() {
                                   value={tierOverride || conn.default_trust_tier}
                                   onChange={(e) => {
                                     const val = e.target.value as 'auto' | 'quick' | 'full';
-                                    handleToolOverride(conn.id, tool.originalName ?? tool.name, {
-                                      trust_tier_override: val === conn.default_trust_tier ? null : val,
-                                    });
+                                    handleToolOverride(conn, tool, { tier: val });
                                   }}
                                   aria-label={`Approval for ${tool.name}`}
                                   disabled={!!detail.failed}
