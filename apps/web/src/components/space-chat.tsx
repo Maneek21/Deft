@@ -67,6 +67,13 @@ import { NotificationLevels } from '@/lib/notification-levels';
 import { EmojiPicker } from './emoji-picker';
 import { displayEmoji } from '@/lib/emoji-data';
 import { parseCustomEmojiToken, useCustomEmoji, type CustomEmojiItem } from '@/hooks/use-custom-emoji';
+import {
+  QUICK_REACTION_EMOJIS,
+  claimPendingReaction,
+  pendingEmojisForMessage,
+  usePendingMessageReactions,
+  useQuickReactionsEnabled,
+} from '@/hooks/use-message-reaction';
 import { CustomEmojiReaction } from './custom-emoji';
 import {
   buildCustomEmojiByName,
@@ -1772,21 +1779,23 @@ export function SpaceChat({
     sayFailed("Couldn't delete the message. Try again.", `message-delete:${id}`);
   };
 
-  const handleReaction = async (msgId: string, emoji: string) => {
-    setEmojiPickerMsgId(null);
-    const { done, said, paused } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
-    ended(done, `message-reaction:${msgId}:${emoji}`, paused && said ? said : "Couldn't add your reaction. Try again.");
-  };
-
+  const showQuickReactions = useQuickReactionsEnabled(listContentRef);
+  const pendingReactions = usePendingMessageReactions();
   const toggleReaction = async (msgId: string, emoji: string) => {
+    setEmojiPickerMsgId(null);
     const msg = messages.find((m) => m.id === msgId);
+    const key = `${msgId}:${emoji}`;
     if (!msg) return;
-    const reaction = msg.reactions?.find((r) => r.emoji === emoji);
-    if (reaction && user && reaction.users.includes(user.id)) {
-      const { done, said, paused } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
-      ended(done, `message-reaction:${msgId}:${emoji}`, paused && said ? said : "Couldn't remove your reaction. Try again.");
-    } else {
-      await handleReaction(msgId, emoji);
+    const release = claimPendingReaction(msgId, emoji);
+    if (!release) return;
+    const removing = Boolean(user && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(user.id)));
+    try {
+      const { done, said, paused } = removing
+        ? await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404])
+        : await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
+      ended(done, `message-reaction:${key}`, paused && said ? said : removing ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.");
+    } finally {
+      release();
     }
   };
 
@@ -1841,7 +1850,7 @@ export function SpaceChat({
   const rowActions = useSteadyActions<RowActions>({
     setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
     startEdit, closeEdit, setEditContent, setDeleteConfirmId, setForwardMsgId, setQuotedMessage, setProfileCard,
-    setLightboxSrc, setPostingPrompts, setThreadMessage, handleEdit, handleReaction, toggleReaction,
+    setLightboxSrc, setPostingPrompts, setThreadMessage, handleEdit, toggleReaction,
     togglePinForMessage, toggleBookmark, openTaskFromMessage, copyMessageLink, markUnread, saveMessageToKnowledge,
     captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
   });
@@ -2142,6 +2151,8 @@ export function SpaceChat({
                 broadcasts={broadcasts}
                 moreButtonRef={moreButtonRef}
                 scrollContainerRef={scrollContainerRef}
+                showQuickReactions={showQuickReactions}
+                pendingEmojis={pendingEmojisForMessage(pendingReactions, msg.id)}
               />
             );
           })}
@@ -2564,7 +2575,6 @@ type RowActions = {
   setPostingPrompts: React.Dispatch<React.SetStateAction<Record<string, string[]>>>;
   setThreadMessage: (message: Message) => void;
   handleEdit: (id: string) => Promise<void>;
-  handleReaction: (id: string, emoji: string) => Promise<void>;
   toggleReaction: (id: string, emoji: string) => Promise<void>;
   togglePinForMessage: (message: Message) => Promise<void>;
   toggleBookmark: (id: string) => Promise<void>;
@@ -2639,6 +2649,8 @@ type MessageRowProps = {
   broadcasts: boolean;
   moreButtonRef: React.RefObject<HTMLButtonElement | null>;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+  showQuickReactions: boolean;
+  pendingEmojis: ReadonlySet<string>;
 };
 
 /** Whether two draws of a row would be the same: every prop is, or holds the same sender, or the same cards. */
@@ -2662,12 +2674,12 @@ const MessageRow = memo(function MessageRow({
   hovered, isHovered, highlighted, menuOpen, remindOpen, pickerOpen, reactionPickerOpen, capturingDiscussion, saved,
   editing, editContent, editError, editChanged, continueShown, continueDisabled, knowledgeMark, presenceState, agentState, previews, prompts, placed,
   orgMembers, customEmojiById, customEmojiContext, userId, userRole, sessionScope, spaceId,
-  spaceName, isDm, broadcasts, moreButtonRef, scrollContainerRef,
+  spaceName, isDm, broadcasts, moreButtonRef, scrollContainerRef, showQuickReactions, pendingEmojis,
 }: MessageRowProps) {
   const {
     setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
     startEdit, closeEdit, setEditContent, setDeleteConfirmId, setForwardMsgId, setQuotedMessage, setProfileCard,
-    setLightboxSrc, setPostingPrompts, setThreadMessage, handleEdit, handleReaction, toggleReaction,
+    setLightboxSrc, setPostingPrompts, setThreadMessage, handleEdit, toggleReaction,
     togglePinForMessage, toggleBookmark, openTaskFromMessage, copyMessageLink, markUnread, saveMessageToKnowledge,
     captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
   } = act;
@@ -2785,11 +2797,32 @@ const MessageRow = memo(function MessageRow({
               {pickerOpen && (
                 <EmojiPicker
                   enableCustomEmoji
-                  onSelect={(emoji) => { setHoveredId(null); void handleReaction(msg.id, emoji); }}
+                  onSelect={(emoji) => {
+                    setHoveredId(null);
+                    void toggleReaction(msg.id, emoji);
+                  }}
                   onClose={() => { setEmojiPickerMsgId(null); setHoveredId(null); }}
                 />
               )}
             </div>
+            {showQuickReactions && QUICK_REACTION_EMOJIS.map((emoji) => {
+              const reacted = Boolean(userId && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(userId)));
+              const pending = pendingEmojis.has(emoji);
+              return (
+                <button
+                  key={emoji} type="button" tabIndex={-1} aria-disabled={pending || undefined}
+                  className={`deft-icon-button h-8 w-8 text-[15px] leading-none${pending ? ' opacity-50 cursor-default' : ''}`}
+                  style={reacted ? { background: 'var(--bg-active)' } : undefined}
+                  aria-pressed={reacted} aria-label={`React with ${emoji}`} title={`React with ${emoji}`}
+                  onClick={() => {
+                    if (pending) return;
+                    void toggleReaction(msg.id, emoji);
+                  }}
+                >
+                  {emoji}
+                </button>
+              );
+            })}
 
             {/* Reply button */}
             <button
@@ -3063,7 +3096,7 @@ const MessageRow = memo(function MessageRow({
                     sessionScope={sessionScope}
                     customEmojiById={customEmojiById}
                     onToggle={(emoji) => toggleReaction(msg.id, emoji)}
-                    onAdd={(emoji) => handleReaction(msg.id, emoji)}
+                    isPending={(emoji) => pendingEmojis.has(emoji)}
                     emojiPickerOpen={reactionPickerOpen}
                     onToggleEmojiPicker={() => setEmojiPickerMsgId(reactionPickerOpen ? null : `reactions-${msg.id}`)}
                     onCloseEmojiPicker={() => setEmojiPickerMsgId(null)}
@@ -3239,7 +3272,7 @@ const MessageRow = memo(function MessageRow({
                     sessionScope={sessionScope}
                     customEmojiById={customEmojiById}
                     onToggle={(emoji) => toggleReaction(msg.id, emoji)}
-                    onAdd={(emoji) => handleReaction(msg.id, emoji)}
+                    isPending={(emoji) => pendingEmojis.has(emoji)}
                     emojiPickerOpen={reactionPickerOpen}
                     onToggleEmojiPicker={() => setEmojiPickerMsgId(reactionPickerOpen ? null : `reactions-${msg.id}`)}
                     onCloseEmojiPicker={() => setEmojiPickerMsgId(null)}
@@ -3271,7 +3304,7 @@ function MessageReactions({
   sessionScope,
   customEmojiById,
   onToggle,
-  onAdd,
+  isPending,
   emojiPickerOpen,
   onToggleEmojiPicker,
   onCloseEmojiPicker,
@@ -3283,7 +3316,7 @@ function MessageReactions({
   sessionScope?: string | null;
   customEmojiById?: ReadonlyMap<string, CustomEmojiItem>;
   onToggle: (emoji: string) => void;
-  onAdd: (emoji: string) => void;
+  isPending: (emoji: string) => boolean;
   emojiPickerOpen: boolean;
   onToggleEmojiPicker: () => void;
   onCloseEmojiPicker: () => void;
@@ -3296,6 +3329,7 @@ function MessageReactions({
     <div className="flex flex-wrap gap-1.5 mt-1.5">
       {(reactions ?? []).map((reaction) => {
         const userReacted = userId ? reaction.users.includes(userId) : false;
+        const pending = isPending(reaction.emoji);
         const names = orgMembers
           ? reaction.users.map(id => orgMembers.find(m => m.id === id)?.name).filter(Boolean)
           : [];
@@ -3305,11 +3339,15 @@ function MessageReactions({
         return (
           <button
             key={reaction.emoji}
-            onClick={() => onToggle(reaction.emoji)}
+            onClick={() => {
+              if (pending) return;
+              onToggle(reaction.emoji);
+            }}
+            aria-disabled={pending || undefined}
             title={tooltip || undefined}
             type="button"
             aria-pressed={userReacted}
-            className="deft-chip justify-center"
+            className={`deft-chip justify-center${pending ? ' opacity-60 cursor-default' : ''}`}
           >
             {parseCustomEmojiToken(reaction.emoji) ? (
               <CustomEmojiReaction
@@ -3339,7 +3377,7 @@ function MessageReactions({
         {emojiPickerOpen && (
           <EmojiPicker
             enableCustomEmoji
-            onSelect={onAdd}
+            onSelect={onToggle}
             onClose={onCloseEmojiPicker}
           />
         )}
