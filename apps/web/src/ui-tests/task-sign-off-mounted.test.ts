@@ -3,7 +3,7 @@ import test, { after, afterEach, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { setUserTimezone } from '../lib/time';
+import { getUserTimezone, setUserTimezone } from '../lib/time';
 import { currentSignOff, filesToAsk, signOffActivityText, signOffDay, signOffHeadline, signOffMarkOf, type SignOff } from '../lib/task-sign-offs';
 
 // The sign-off of an open task, mounted in Chromium with the network replaced. Made-up names only.
@@ -74,16 +74,22 @@ async function mount(server: Server, textVersion = 'v1') {
 const button = (tab: any, name: string) => tab.getByRole('button', { name, exact: true });
 
 test('words: the current request, its day, its files and its activity', () => {
-  const now = new Date('2026-02-01T10:00:00.000Z');
-  assert.equal(signOffHeadline(signed(), now), 'Signed off by Mei Tan on Jan 12.');
-  assert.match(signOffHeadline(signed(), new Date('2027-02-01T10:00:00.000Z')), /Jan 12, 2026/);
-  assert.equal(signOffHeadline(request(), now), 'Waiting for Mei Tan to sign off.');
-  assert.equal(signOffHeadline(request({ changed: 'text' }), now), 'Mei Tan was asked to sign off on Jan 10.');
-  assert.equal(currentSignOff([signed(), request({ id: 'r2', status: 'taken_back' })])?.id, 'r1');
-  assert.equal(currentSignOff([request({ status: 'replaced' })]), null);
-  assert.deepEqual(filesToAsk(files).map((file) => file.id), ['f2']);
-  assert.equal(signOffActivityText('sign_off_asked', 'Mei Tan: poster.pdf'), 'asked for sign-off from Mei Tan: poster.pdf');
-  assert.equal(signOffActivityText('status_changed', 'done'), null);
+  const previousZone = getUserTimezone();
+  try {
+    setUserTimezone('UTC');
+    const now = new Date('2026-02-01T10:00:00.000Z');
+    assert.equal(signOffHeadline(signed(), now), 'Signed off by Mei Tan on Jan 12.');
+    assert.match(signOffHeadline(signed(), new Date('2027-02-01T10:00:00.000Z')), /Jan 12, 2026/);
+    assert.equal(signOffHeadline(request(), now), 'Waiting for Mei Tan to sign off.');
+    assert.equal(signOffHeadline(request({ changed: 'text' }), now), 'Mei Tan was asked to sign off on Jan 10.');
+    assert.equal(currentSignOff([signed(), request({ id: 'r2', status: 'taken_back' })])?.id, 'r1');
+    assert.equal(currentSignOff([request({ status: 'replaced' })]), null);
+    assert.deepEqual(filesToAsk(files).map((file) => file.id), ['f2']);
+    assert.equal(signOffActivityText('sign_off_asked', 'Mei Tan: poster.pdf'), 'asked for sign-off from Mei Tan: poster.pdf');
+    assert.equal(signOffActivityText('status_changed', 'done'), null);
+  } finally {
+    setUserTimezone(previousZone);
+  }
 });
 
 test('days are those of the time zone of the app, the year too', () => {
@@ -114,7 +120,13 @@ test('the mark a card shows follows the current request', () => {
 });
 
 test('somebody who can no longer open the task was asked: nobody waits for them', () => {
-  assert.equal(signOffHeadline(request({ person_unavailable: true }), new Date('2026-02-01T10:00:00.000Z')), 'Mei Tan was asked to sign off on Jan 10.');
+  const previousZone = getUserTimezone();
+  try {
+    setUserTimezone('UTC');
+    assert.equal(signOffHeadline(request({ person_unavailable: true }), new Date('2026-02-01T10:00:00.000Z')), 'Mei Tan was asked to sign off on Jan 10.');
+  } finally {
+    setUserTimezone(previousZone);
+  }
 });
 
 test('what this person changes is read again at once', async () => {

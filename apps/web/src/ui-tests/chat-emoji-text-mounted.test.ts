@@ -2546,17 +2546,20 @@ async function selectNodeContents(page: any, selector: string): Promise<void> {
         const el = document.querySelector(sel);
         const selection = window.getSelection();
         if (!el || !selection) return false;
-        if (initialRangeCount === 0) return true;
+        if (initialRangeCount === 0) return selection.rangeCount === 0;
         if (selection.rangeCount === 0) return false;
         const range = selection.getRangeAt(0);
         if (!initialCollapsed && range.collapsed) return false;
-        const anchorEl =
-          selection.anchorNode instanceof Element
-            ? selection.anchorNode
-            : selection.anchorNode?.parentElement ?? null;
-        const composerEl = anchorEl?.closest('.deft-composer-editor') ?? null;
-        if (composerEl && !el.closest('.deft-composer-editor')) {
-          if (!el.contains(composerEl) || (range.collapsed && composerEl.contains(range.commonAncestorContainer))) {
+        const nodeComposer = (node: Node | null): Element | null => {
+          if (!node) return null;
+          const elem = node instanceof Element ? node : node.parentElement;
+          return elem?.closest('.deft-composer-editor') ?? null;
+        };
+        if (!el.closest('.deft-composer-editor')) {
+          if (nodeComposer(range.commonAncestorContainer)) return false;
+          const anchorComposer = nodeComposer(selection.anchorNode);
+          const focusComposer = nodeComposer(selection.focusNode);
+          if ((anchorComposer && !el.contains(anchorComposer)) || (focusComposer && !el.contains(focusComposer))) {
             return false;
           }
         }
@@ -2592,27 +2595,66 @@ async function copyAndPasteIntoComposer(
     (expected: number) => (window as any).__spies.pasteEvents.length > expected,
     beforeCounts.pastes,
   );
-  const waitSelectionInComposer = () =>
-    page.waitForFunction(
-      (sel: string) => {
-        const composer = document.querySelector(sel);
-        const selection = window.getSelection();
-        return Boolean(
-          composer &&
-          selection &&
-          selection.rangeCount > 0 &&
-          selection.anchorNode &&
-          selection.focusNode &&
-          composer.contains(selection.anchorNode) &&
-          composer.contains(selection.focusNode),
-        );
-      },
-      composerSelector,
-      { timeout: 15_000 },
-    );
-  await waitSelectionInComposer();
-  await waitForFrames(page);
-  await waitSelectionInComposer();
+  await evalBounded(
+    page,
+    (sel: string) =>
+      new Promise<void>((resolve, reject) => {
+        const deadline = performance.now() + 12_000;
+        let last: {
+          anchorNode: Node;
+          anchorOffset: number;
+          focusNode: Node;
+          focusOffset: number;
+        } | null = null;
+        let stableFrames = 0;
+        const step = () => {
+          const composer = document.querySelector(sel);
+          const selection = window.getSelection();
+          const inside = Boolean(
+            composer &&
+            selection &&
+            selection.rangeCount > 0 &&
+            selection.anchorNode &&
+            selection.focusNode &&
+            composer.contains(selection.anchorNode) &&
+            composer.contains(selection.focusNode),
+          );
+          if (inside && selection && selection.anchorNode && selection.focusNode) {
+            const sameAsLast =
+              last !== null &&
+              last.anchorNode === selection.anchorNode &&
+              last.anchorOffset === selection.anchorOffset &&
+              last.focusNode === selection.focusNode &&
+              last.focusOffset === selection.focusOffset;
+            if (sameAsLast) {
+              stableFrames += 1;
+            } else {
+              last = {
+                anchorNode: selection.anchorNode,
+                anchorOffset: selection.anchorOffset,
+                focusNode: selection.focusNode,
+                focusOffset: selection.focusOffset,
+              };
+              stableFrames = 1;
+            }
+            if (stableFrames >= 2) {
+              resolve();
+              return;
+            }
+          } else {
+            last = null;
+            stableFrames = 0;
+          }
+          if (performance.now() >= deadline) {
+            reject(new Error(`Composer selection did not settle in ${sel}`));
+            return;
+          }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+    composerSelector,
+  );
   return evalBounded(page, () => {
     const spies = (window as any).__spies;
     const copy = spies.copyEvents[spies.copyEvents.length - 1];
