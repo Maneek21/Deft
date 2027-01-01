@@ -361,13 +361,18 @@ test('a paused install exports, and writes no entry', async () => {
 test('where an open file cannot be deleted, it is deleted once it is closed', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'csv-export-test-'));
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  const temporary = process.env.TMPDIR;
-  process.env.TMPDIR = folder;
-  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  // os.tmpdir() reads TEMP or TMP on Windows even when TMPDIR is set.
+  const previous = ['TMPDIR', 'TEMP', 'TMP'].map(key => [key, process.env[key]] as const);
   try {
+    for (const [key] of previous) process.env[key] = folder;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
     const res = await get('owner', `project_id=${project}`);
-    assert.equal((await readdir(folder)).length, 1, 'still there while it is open');
-    assert.equal((await rowsOf(res)).length, 7);
+    try {
+      assert.equal((await readdir(folder)).length, 1, 'still there while it is open');
+      assert.equal((await rowsOf(res)).length, 7);
+    } finally {
+      if (!res.bodyUsed) await res.body?.cancel();
+    }
     assert.deepEqual(await readdir(folder), [], 'gone after the download');
     await (await get('owner', `project_id=${project}`)).body!.cancel();
     assert.deepEqual(await readdir(folder), [], 'gone after a cancelled download');
@@ -375,7 +380,10 @@ test('where an open file cannot be deleted, it is deleted once it is closed', as
     assert.deepEqual(await readdir(folder), [], 'gone after a refusal');
   } finally {
     Object.defineProperty(process, 'platform', platform);
-    if (temporary === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = temporary;
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await rm(folder, { recursive: true, force: true });
   }
 });
