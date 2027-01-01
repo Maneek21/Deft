@@ -303,8 +303,9 @@ export async function setEventReminder(person: Person, eventId: string, minutes:
  * then the next one is planned, all in one transaction, so that a date is
  * reminded of once. Nothing is sent for a job that a later change replaced. A
  * reminder whose date starts at another moment by now takes the event's next
- * date, and waits for it when that is later. One whose date is over, because
- * Deft was stopped, takes the first date after it that is on or still to come.
+ * date, and waits for it when that is later. One whose date has begun, because
+ * Deft was stopped, speaks of the next date when that one's time has come too,
+ * else of the date that is on. When its own is over, that is the first after it.
  */
 export async function takeDueReminder<T>(
   id: string, remindAt: string, send: (tx: Tx, reminder: EventReminderRow, date: ReminderDate) => Promise<T>,
@@ -314,8 +315,8 @@ export async function takeDueReminder<T>(
     if (!reminder?.remind_at || !reminder.event_start || reminder.remind_at.toISOString() !== remindAt) return null;
     const now = new Date();
     let date = await dueDate(tx, reminder) ?? await nextDate(tx, reminder, now);
-    if (date && date !== 'gone' && now.getTime() >= reminderEnd(date)) {
-      const running = await nextDate(tx, reminder, now, undefined, date);
+    if (date && date !== 'gone' && now >= date.start) {
+      const running = now.getTime() < reminderEnd(date) ? date : await nextDate(tx, reminder, now, undefined, date);
       // When catching up on a lead-time reminder (such as one day before a daily all-day event),
       // prefer the next occurrence whose reminder is already due (or due today across a DST fallback)
       // instead of speaking of an occurrence that already began.

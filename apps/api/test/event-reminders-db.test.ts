@@ -831,3 +831,63 @@ test('after a three-day pause, a one-day-before reminder of an all-day daily eve
   });
   assert.equal((await own(member, feedId)).next_at, dayOf(4).toISOString());
 });
+
+test('after a short pause, a one-day-before reminder whose day has begun speaks of tomorrow, not of the day that is on', opts, async () => {
+  const { member } = fx.people;
+  const dayOf = (offset: number) => new Date(wholeDay().getTime() + offset * DAY);
+  const dayLink = (date: Date) => `/calendar?view=day&date=${date.toISOString().slice(0, 10)}`;
+  /** Fires the job of `event` at `now`: exactly one more notice, for `expected`, and the next reminder waits for `next`. */
+  const caughtUp = async (event: string, now: number, expected: Date, next: Date) => {
+    const before = (await notices()).map((row) => row.link);
+    const { next_at } = await own(member, event);
+    await fire((await waiting()).find((job) => job.data.remindAt === next_at), now);
+    assert.deepEqual((await notices()).map((row) => row.link), [...before, dayLink(expected)]);
+    assert.equal((await own(member, event)).next_at, next.toISOString());
+  };
+
+  // A whole day, every day: at ten in the morning of the first day tomorrow's reminder is due as well.
+  const whole = await allDay(dayOf(0), everyDay);
+  await remind(member, whole, 1440);
+  await caughtUp(whole, dayOf(0).getTime() + 10 * HOUR, dayOf(1), dayOf(1));
+
+  // The same with a time of day, while today's is on.
+  const timed = await create(daily());
+  await remind(member, timed, 1440);
+  await caughtUp(timed, at(0).getTime() + 15 * MINUTE, at(1), at(1));
+
+  // Every week, or a short time before: nothing later is due yet, so it speaks of the one that is on.
+  const weekly = await allDay(dayOf(0), { repeat: { ...everyDay.repeat, frequency: 'weekly' } });
+  await remind(member, weekly, 1440);
+  await caughtUp(weekly, dayOf(0).getTime() + 10 * HOUR, dayOf(0), dayOf(6));
+  const short = await create(daily());
+  await remind(member, short, 10);
+  await caughtUp(short, at(0).getTime() + 15 * MINUTE, at(0), new Date(at(1).getTime() - 10 * MINUTE));
+});
+
+test('after a short pause on the day of 25 hours, a one-day-before reminder speaks of the day after it once', opts, async () => {
+  const { member } = fx.people;
+  await zoneOf(member, 'America/New_York');
+  const year = new Date().getUTCFullYear() + 1;
+  const fall = new Date(Date.UTC(year, 10, 1 + ((7 - new Date(Date.UTC(year, 10, 1)).getUTCDay()) % 7)));
+  const dayLink = (offset: number) => `/calendar?view=day&date=${new Date(fall.getTime() + offset * DAY).toISOString().slice(0, 10)}`;
+  const midnightAt = fall.getTime() + 4 * HOUR;
+  // At half past midnight the time for tomorrow is still half an hour away: it waits for that. At ten in the morning it has come.
+  for (const now of [midnightAt + 30 * MINUTE, midnightAt + 11 * HOUR]) {
+    await q('DELETE FROM notifications WHERE org_id = $1', [fx.orgId]);
+    const event = await allDay(fall, everyDay);
+    await remind(member, event, 1440);
+    const planned = (await own(member, event)).next_at;
+    await fire((await waiting()).find((job) => job.data.remindAt === planned), now);
+    if (now < midnightAt + HOUR) {
+      assert.deepEqual(await notices(), []);
+      const waits = (await own(member, event)).next_at;
+      assert.equal(waits, new Date(midnightAt + HOUR).toISOString());
+      await fire((await waiting()).find((job) => job.data.remindAt === waits));
+    }
+    assert.deepEqual((await notices()).map((row) => row.link), [dayLink(1)]);
+    const following = (await own(member, event)).next_at;
+    await fire((await waiting()).find((job) => job.data.remindAt === following));
+    assert.deepEqual((await notices()).map((row) => row.link), [dayLink(1), dayLink(2)]);
+    await remind(member, event, null);
+  }
+});
