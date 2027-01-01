@@ -70,6 +70,7 @@ import { getActiveAgentToolPolicy, isAgentToolDisabled, stoppedAgentMessage } fr
 import { chargeEmployeeChatPostOncePerAttempt, checkEmployeeChatPost } from '../lib/employee-chat-post-guard.js';
 import { agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON, currentEmployeeMessageAuthoritySql } from '../lib/agent-channel-authority.js';
 import { loadAgentEventConversation, loadAgentEventDecision, loadDecisionReplyPlace } from '../lib/agent-channel-conversation.js';
+import { everyKeyReadsDocuments } from '../lib/agent-document-access.js';
 import {
   PERSONAL_PROGRAM_CAPABILITY,
   activeChannelKey,
@@ -912,6 +913,23 @@ async function readChannelEvents(c: Context, refused: RefusedKeyRows, afterWait 
       return null;
     });
     delivered.push({ ...event, conversation, ...(decision ? { decision } : {}) });
+  }
+
+  // Check once, after assembling the batch. Preserve the comment and its reply target,
+  // including on a later decision, without changing the stored event.
+  const comments = delivered.filter(event => event.kind === 'document.commented'
+    || event.source_kind === 'document_comment' || event.decision?.asked.kind === 'document.commented');
+  if (comments.length && !await everyKeyReadsDocuments(db, principal.org_id, principal.employee_id).catch(() => false)) {
+    const notice = 'This agent has no access to documents.';
+    for (const delivery of comments) {
+      delivery.payload = { ...delivery.payload };
+      delete delivery.payload.anchor_quote;
+      delete delivery.payload.title;
+      delete delivery.payload.document_title;
+      if (delivery.conversation) delivery.conversation.title = notice;
+      if (delivery.decision) delivery.decision.asked.title = notice;
+      if (!delivery.conversation && !delivery.decision) delivery.payload.document_access = notice;
+    }
   }
 
   return c.json({

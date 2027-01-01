@@ -505,13 +505,13 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
   // to (F15). One the reader can't open (lib/document-access.ts), a deleted
   // one, or a note that never moved is listed like a restricted space: no
   // title, no label. As REST (routes/teams.ts decorateResourcesForUser).
-  // Without a reader there is nobody to check access for: all are restricted.
+  // Without a reader there is nobody to check access for: all are restricted. So they are for an agent that may not read documents.
   const documentLinkIds = idsByType.get('document') ?? [];
   const noteLinkIds = idsByType.get('note') ?? [];
   const noteDocuments = await mappedTargetIds(access.org_id, 'note', noteLinkIds);
   const linkedDocumentIds = [...new Set([...documentLinkIds, ...noteDocuments.values()])];
   const openable = new Map<string, Record<string, unknown>>();
-  if (linkedDocumentIds.length && access.user_id) {
+  if (linkedDocumentIds.length && access.user_id && access.can_read_documents !== false) {
     const rows = await db.select({
       id: documents.id,
       title: documents.title,
