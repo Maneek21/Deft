@@ -972,7 +972,8 @@ test('Saving an employee request keeps its citation private across review surfac
     [project, mixedOrgId, mixedPeople.owner.id]);
   for (const source_message_id of [messages.mixedPrivateMsg, messages.mixedDmMsg]) {
     const title = 'New supplies ' + randomUUID();
-    const saved = await executeActionDirect('create_task', { title, resolved_project_id: project, source_message_id },
+    const link = source_message_id === messages.mixedDmMsg ? { space_id: rooms.mixedDm } : {};
+    const saved = await executeActionDirect('create_task', { title, resolved_project_id: project, source_message_id, ...link },
       mixedOrgId, agents.mixedShared.user, null, 'full', { source: 'mcp', agentEmployeeId: agents.mixedShared.employee, forceApproval: true });
     assert.equal(saved.requiresApproval, true);
     const id = saved.actionId;
@@ -982,7 +983,8 @@ test('Saving an employee request keeps its citation private across review surfac
     const outside = stored.find((row) => row.user_id === mixedPeople.admin.id);
     assert.ok(outside);
     const push = await attentionPushPayload(outside);
-    const projected = JSON.stringify(await projectAttentionItemsForReader([outside]));
+    const projected = JSON.stringify(await projectAttentionItemsForReader([outside, { ...outside, body: null }]));
+    if (link.space_id) assert.ok(outside.link?.includes(source_message_id));
     const responses: Record<string, boolean> = {};
     for (const person of [mixedPeople.admin, mixedPeople.owner]) {
       const actor = { id: person.id, role: person.role, org_id: mixedOrgId };

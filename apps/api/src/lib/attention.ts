@@ -504,6 +504,7 @@ export function projectAttentionItem<T extends { metadata: unknown }>(item: T): 
 }
 
 type ReaderItem = {
+  link?: string | null;
   org_id: string; user_id: string; kind: string; source_type: string | null; source_id: string | null; title: string; body: string | null; metadata: unknown;
 };
 
@@ -555,22 +556,27 @@ export async function withReaderDraftItemBodies<T extends ReaderItem>(items: rea
     .where(and(inArray(agentActions.id, ids), inArray(agentActions.org_id, orgIds)));
   const byId = new Map(actions.map((action) => [action.id, action]));
   const kindOf = (action: { action: string }) => action.action.replaceAll('_', ' ');
-  // A body that names the kind only has no words to ask about.
-  const inWords = approvals.filter((item) => {
+  // Even an item with no body can have a chat link naming a cited message.
+  const toCheck = approvals.filter((item) => {
+    if (item.link?.startsWith('/chat?')) return true;
     const action = byId.get(item.source_id as string);
     return action && action.org_id === item.org_id && action.action !== 'edit_document'
       && !isDraftTextAction(action.action) && item.body !== null && item.body !== kindOf(action);
   });
-  const toldTo = told ? (item: ReaderItem) => told.has(item.source_id!) : await requestsTold(inWords);
-  const withheld = new Set<ReaderItem>(inWords.filter((item) => !toldTo(item)));
+  const toldTo = told ? (item: ReaderItem) => told.has(item.source_id!) : await requestsTold(toCheck);
+  const withheld = new Set<ReaderItem>(toCheck.filter((item) => !toldTo(item)));
   return items.map((item) => {
     if (item.kind !== 'approval' || item.source_type !== 'agent_action' || typeof item.source_id !== 'string') return item;
     const action = byId.get(item.source_id);
     const named = objectMetadata(item.metadata).action;
+    const hide = withheld.has(item);
+    if (hide && item.link?.startsWith('/chat?')) {
+      item = { ...item, link: `/inbox?lane=needs_you&action=${encodeURIComponent(item.source_id)}` };
+    }
     if (!action || action.org_id !== item.org_id) return isDraftTextAction(named) ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
     // M7 consult O-F4: an edit's summary only for its asker.
     if (action.action === 'edit_document') return action.user_id === item.user_id ? item : { ...item, body: EDIT_SUMMARY_HIDDEN };
-    if (withheld.has(item)) return { ...item, body: kindOf(action) };
+    if (hide && !isDraftTextAction(action.action)) return { ...item, body: kindOf(action) };
     if (!isDraftTextAction(action.action)) return item;
     const hidden = action.action === DOCUMENT_DRAFT_ACTION || documentTextHiddenFrom(action, item.user_id);
     return hidden ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
