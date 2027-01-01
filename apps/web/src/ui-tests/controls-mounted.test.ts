@@ -134,7 +134,31 @@ function Typed() {
  const [text, setText] = useState('');
  return <main data-ready><TabStrip><button className="deft-pill">Alone</button></TabStrip><input aria-label="Text" value={text} onChange={e => setText(e.target.value)}/></main>;
 }
-const Part = { states: States, focus: Focus, narrow: Narrow, typed: Typed }[window.__part] || Harness;
+function TabScroll() {
+ const init = window.__tabInit || {};
+ const [selected, setSelected] = useState(init.initial || 'references');
+ const [badge, setBadge] = useState(false);
+ const [wideLabel, setWideLabel] = useState(false);
+ const [boxWidth, setBoxWidth] = useState(init.boxWidth || null);
+ window.__tabControls = { setSelected, setBadge, setWideLabel, setBoxWidth };
+ const items = [
+  { id: 'subtasks', label: 'Subtasks', count: badge ? 42 : undefined },
+  { id: 'description', label: wideLabel ? 'Task description details' : 'Description', count: badge ? 128 : undefined },
+  { id: 'attachments', label: 'Attachments', count: badge ? 15 : undefined },
+  { id: 'comments', label: 'Comments', count: badge ? 99 : undefined },
+  { id: 'dependencies', label: 'Dependencies' },
+  { id: 'activity', label: 'Activity' },
+  { id: 'docs', label: 'Docs' },
+  { id: 'references', label: 'References' },
+ ];
+ return <main data-ready style={{ padding: boxWidth ? 16 : 12 }}>
+  <div style={{ width: boxWidth ? boxWidth + 'px' : '100%' }}>
+   <SegmentedTabs label="Task sections" items={items} value={selected} onChange={setSelected} panelId="task-section-panel"/>
+  </div>
+  <div id="task-section-panel" role="tabpanel" aria-labelledby={'task-section-panel-tab-' + selected}>{selected}</div>
+ </main>;
+}
+const Part = { states: States, focus: Focus, narrow: Narrow, typed: Typed, tabScroll: TabScroll }[window.__part] || Harness;
 createRoot(document.getElementById('root')).render(<Part/>);`;
 
 let css = '';
@@ -142,17 +166,20 @@ let js = '';
 let browser: any;
 before(async () => {
   css = await appStyles(['src/components/segmented-tabs.tsx', 'src/components/record-key.tsx', 'src/components/page-header.tsx', 'src/components/confirm-dangerous.tsx', 'src/components/overflow-menu.tsx', 'src/components/controls/menu-select.tsx', 'src/components/tab-strip.tsx']);
+  const extraNodePaths = process.env.NODE_PATH ? process.env.NODE_PATH.split(path.delimiter).filter(Boolean) : undefined;
   const result = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: HARNESS },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
-    banner: { js: 'var process = { env: {} };' }, alias: { '@': path.join(web, 'src') }, define: { 'process.env.NODE_ENV': '"test"' },
+    banner: { js: 'var process = { env: {} };' },
+    ...(extraNodePaths?.length ? { nodePaths: extraNodePaths } : {}),
+    alias: { '@': path.join(web, 'src') }, define: { 'process.env.NODE_ENV': '"test"' },
   });
   js = result.outputFiles[0].text;
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: any, { width = 1280, height = 800, touch = false, theme = 'light', part = '', ...options }: { part?: string; width?: number; height?: number; touch?: boolean; theme?: 'light' | 'dark'; forcedColors?: 'active'; reducedMotion?: 'no-preference' | 'reduce' } = {}) {
+async function open(t: any, { width = 1280, height = 800, touch = false, theme = 'light', part = '', tabInit, beforeScript, ...options }: { part?: string; width?: number; height?: number; touch?: boolean; theme?: 'light' | 'dark'; forcedColors?: 'active'; reducedMotion?: 'no-preference' | 'reduce'; tabInit?: { initial?: string; boxWidth?: number }; beforeScript?: string } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, ...options });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -160,7 +187,8 @@ async function open(t: any, { width = 1280, height = 800, touch = false, theme =
   const errors: string[] = [];
   page.on('pageerror', (e: Error) => errors.push(e.message));
   await page.setContent(appHtml({ theme, css }));
-  await page.addScriptTag({ content: `window.__part = '${part}';` });
+  if (beforeScript) await page.addScriptTag({ content: beforeScript });
+  await page.addScriptTag({ content: `window.__part = '${part}'; window.__tabInit = ${JSON.stringify(tabInit ?? {})};` });
   await page.addScriptTag({ content: js });
   await page.locator('[data-ready]').waitFor();
   return { page, errors };
@@ -782,4 +810,275 @@ test('ConfirmDangerous: the word unlocks the red button, a failure keeps the per
   await confirm.click();
   await dialog.waitFor({ state: 'detached' });
   assert.equal(await page.evaluate(() => (window as any).__runs), 2);
+});
+
+const TAB_LAYOUTS = [
+  { name: 'phone (360 px)', width: 360, height: 800, touch: true, boxWidth: undefined as number | undefined },
+  { name: 'panel (418 px in 1190 px)', width: 1190, height: 800, touch: false, boxWidth: 418 },
+] as const;
+
+for (const layout of TAB_LAYOUTS) test(`${layout.name}: the chosen right-side tab opens in view and stays in view as badges, labels, font, or width change`, async (t) => {
+  const { page, errors } = await open(t, {
+    part: 'tabScroll',
+    width: layout.width,
+    height: layout.height,
+    touch: layout.touch,
+    reducedMotion: 'no-preference',
+    tabInit: { initial: 'references', boxWidth: layout.boxWidth },
+  });
+  const list = page.getByRole('tablist', { name: 'Task sections' });
+  await inView(page, 'Task sections');
+  const initial = await list.evaluate((el: HTMLElement) => ({
+    scrollLeft: el.scrollLeft,
+    overflows: el.scrollWidth > el.clientWidth,
+  }));
+  assert.equal(initial.overflows, true, 'tablist overflows horizontally');
+  assert.ok(initial.scrollLeft > 0, `right-side tab starts scrolled into view: ${initial.scrollLeft}`);
+
+  // A counter badge arrives on earlier tabs, making them wider.
+  const scrollBeforeBadge = initial.scrollLeft;
+  await page.evaluate(() => { (window as any).__tabControls.setBadge(true); });
+  await list.getByText('128').waitFor();
+  await settled(page);
+  await inView(page, 'Task sections');
+  const scrollAfterBadge = await list.evaluate((el: HTMLElement) => el.scrollLeft);
+  assert.ok(scrollAfterBadge > scrollBeforeBadge, `scrollLeft grew after badges: ${scrollBeforeBadge} -> ${scrollAfterBadge}`);
+
+  // A tab label widens and font metrics grow.
+  const descTab = list.getByRole('tab', { name: /^Description/ });
+  const descWidthBefore = (await descTab.boundingBox())!.width;
+  await page.evaluate(() => { (window as any).__tabControls.setWideLabel(true); });
+  await list.getByRole('tab', { name: /^Task description details/ }).waitFor();
+  await page.addStyleTag({ content: '.deft-tab { font-size: 16px !important; letter-spacing: 0.08em !important; }' });
+  await settled(page);
+  const descWidthAfter = (await list.getByRole('tab', { name: /^Task description details/ }).boundingBox())!.width;
+  assert.ok(descWidthAfter > descWidthBefore + 20, `tab widened: ${descWidthBefore} -> ${descWidthAfter}`);
+  await inView(page, 'Task sections');
+
+  // Container (panel) or viewport (phone) narrows.
+  const clientBeforeNarrow = await list.evaluate((el: HTMLElement) => el.clientWidth);
+  if (layout.boxWidth) {
+    await page.evaluate(() => { (window as any).__tabControls.setBoxWidth(310); });
+  } else {
+    await page.setViewportSize({ width: 300, height: layout.height });
+  }
+  await page.waitForFunction((before: number) => {
+    const el = document.querySelector<HTMLElement>('[role="tablist"][aria-label="Task sections"]')!;
+    return el.clientWidth < before - 30;
+  }, clientBeforeNarrow);
+  await settled(page);
+  await inView(page, 'Task sections');
+  assert.deepEqual(errors, []);
+});
+
+for (const layout of TAB_LAYOUTS) test(`${layout.name}: user horizontal scroll is never undone by the tab indicator slide, and clicking an off-screen tab during the slide selects it`, async (t) => {
+  const { page, errors } = await open(t, {
+    part: 'tabScroll',
+    width: layout.width,
+    height: layout.height,
+    touch: layout.touch,
+    reducedMotion: 'no-preference',
+    tabInit: { initial: 'attachments', boxWidth: layout.boxWidth },
+  });
+  const list = page.getByRole('tablist', { name: 'Task sections' });
+  await inView(page, 'Task sections');
+  assert.ok(await list.evaluate((el: HTMLElement) => el.scrollWidth > el.clientWidth), 'tablist overflows horizontally');
+
+  // 1. Clicking a left-side tab starts the indicator slide; immediately scrolling right to References must hold throughout and after the slide finishes.
+  const trace = await list.evaluate(async (el: HTMLElement) => {
+    const subtasks = el.querySelector<HTMLElement>('[role="tab"]')!;
+    const refs = [...el.querySelectorAll<HTMLElement>('[role="tab"]')].at(-1)!;
+    const pill = el.querySelector<HTMLElement>('.deft-tab-indicator')!;
+    const slideMs = Number.parseFloat(getComputedStyle(el).getPropertyValue('--motion-base')) || 0;
+    subtasks.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    const slidingAtStart = el.hasAttribute('data-sliding');
+    const animationsAtStart = pill.getAnimations().length;
+    el.scrollLeft = el.scrollWidth - el.clientWidth;
+    const target = el.scrollLeft;
+    const samples: number[] = [target];
+    const start = performance.now();
+    let postFrames = 0;
+    while (performance.now() - start <= 1500) {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      samples.push(el.scrollLeft);
+      const active = el.hasAttribute('data-sliding') || pill.getAnimations().length > 0;
+      if (!active && performance.now() - start >= slideMs) {
+        postFrames += 1;
+        if (postFrames >= 3) break;
+      }
+    }
+    const refBox = refs.getBoundingClientRect();
+    const trackBox = el.getBoundingClientRect();
+    return {
+      slideMs,
+      slidingAtStart,
+      animationsAtStart,
+      target,
+      min: Math.min(...samples),
+      final: el.scrollLeft,
+      sampleCount: samples.length,
+      refsInView: refBox.left >= trackBox.left - 0.5 && refBox.right <= trackBox.right + 0.5,
+    };
+  });
+  assert.ok(trace.slideMs > 0, `motion base duration is active: ${trace.slideMs}`);
+  assert.equal(trace.slidingAtStart, true, 'indicator slide animation started');
+  assert.ok(trace.animationsAtStart > 0, 'indicator has a running Web Animation');
+  assert.ok(trace.target > 100, `scrolled horizontally right: ${trace.target}`);
+  assert.ok(trace.min >= trace.target - 1, `scrollLeft stayed at scrolled position during slide: target=${trace.target}, min=${trace.min}, final=${trace.final}`);
+  assert.ok(trace.final >= trace.target - 1, `scrollLeft stayed at scrolled position after slide finished: target=${trace.target}, final=${trace.final}`);
+  assert.equal(trace.refsInView, true, 'References stayed in view after slide finished');
+
+  // 2. Clicking the off-screen right tab while the left-side slide animation is still running selects it.
+  await list.evaluate((el: HTMLElement) => { el.scrollLeft = 0; });
+  await list.getByRole('tab', { name: 'Attachments' }).click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector<HTMLElement>('[role="tablist"][aria-label="Task sections"]')!;
+    return !el.hasAttribute('data-sliding') && !el.hasAttribute('data-settling');
+  });
+
+  await list.getByRole('tab', { name: 'Subtasks' }).click();
+  const clickTarget = await list.evaluate((el: HTMLElement) => {
+    const refs = [...el.querySelectorAll<HTMLElement>('[role="tab"]')].at(-1)!;
+    const pill = el.querySelector<HTMLElement>('.deft-tab-indicator')!;
+    el.scrollLeft = el.scrollWidth - el.clientWidth;
+    const box = refs.getBoundingClientRect();
+    return {
+      target: el.scrollLeft,
+      sliding: el.hasAttribute('data-sliding') || pill.getAnimations().length > 0,
+      x: box.left + box.width / 2,
+      y: box.top + box.height / 2,
+    };
+  });
+  assert.equal(clickTarget.sliding, true, 'slide animation is active when user scrolls right');
+  await settled(page);
+  const scrollMidSlide = await list.evaluate((el: HTMLElement) => el.scrollLeft);
+  assert.ok(scrollMidSlide >= clickTarget.target - 1, `scrollLeft stayed put before click: target=${clickTarget.target}, now=${scrollMidSlide}`);
+  await page.mouse.click(clickTarget.x, clickTarget.y);
+  await page.waitForFunction(() => {
+    const activeTab = document.querySelector('[role="tablist"][aria-label="Task sections"] [role="tab"][aria-selected="true"]');
+    const panel = document.getElementById('task-section-panel');
+    return activeTab?.textContent === 'References' && panel?.textContent === 'references';
+  });
+  await page.waitForFunction(() => {
+    const el = document.querySelector<HTMLElement>('[role="tablist"][aria-label="Task sections"]')!;
+    return !el.hasAttribute('data-sliding') && !el.hasAttribute('data-settling');
+  });
+  await inView(page, 'Task sections');
+  assert.deepEqual(errors, []);
+});
+
+const HOLD_RESIZE_OBSERVER = `(() => {
+  const NativeRO = window.ResizeObserver;
+  const observers = [];
+  window.__holdRO = true;
+  window.__deliveredRO = 0;
+  window.__hasPendingRO = () => observers.some((obs) => obs.pending.size > 0);
+  window.__flushOneRO = () => {
+    for (const obs of observers) {
+      if (obs.pending.size === 0) continue;
+      const entries = [...obs.pending.values()];
+      obs.pending.clear();
+      window.__deliveredRO += 1;
+      obs.cb(entries, obs.self);
+    }
+  };
+  window.ResizeObserver = class {
+    constructor(cb) {
+      const record = { cb, self: this, pending: new Map() };
+      this._record = record;
+      this._real = new NativeRO((entries) => {
+        if (window.__holdRO) {
+          for (const entry of entries) record.pending.set(entry.target, entry);
+          return;
+        }
+        window.__deliveredRO += 1;
+        cb(entries, this);
+      });
+      observers.push(record);
+    }
+    observe(target, options) { this._real.observe(target, options); }
+    unobserve(target) { this._record.pending.delete(target); this._real.unobserve(target); }
+    disconnect() {
+      this._record.pending.clear();
+      const idx = observers.indexOf(this._record);
+      if (idx >= 0) observers.splice(idx, 1);
+      this._real.disconnect();
+    }
+  };
+})();`;
+
+type HoldROWindow = Window & {
+  __hasPendingRO: () => boolean;
+  __deliveredRO: number;
+  __flushOneRO: () => void;
+  __tabControls: { setBadge: (on: boolean) => void };
+};
+
+test('a tab width change before initial ResizeObserver delivery still brings the chosen right-side tab into view, while unchanged initial delivery never undoes an immediate user scroll', async (t) => {
+  // 1. Unchanged initial delivery must not undo an immediate user horizontal scroll (even though border-box and contentRect differ by padding).
+  {
+    const { page, errors } = await open(t, {
+      part: 'tabScroll',
+      width: 360,
+      height: 800,
+      touch: true,
+      reducedMotion: 'no-preference',
+      tabInit: { initial: 'subtasks' },
+      beforeScript: HOLD_RESIZE_OBSERVER,
+    });
+    const list = page.getByRole('tablist', { name: 'Task sections' });
+    await page.waitForFunction(() => (window as unknown as HoldROWindow).__hasPendingRO());
+    assert.equal(await page.evaluate(() => (window as unknown as HoldROWindow).__deliveredRO), 0);
+    const scrolled = await list.evaluate((el: HTMLElement) => {
+      el.scrollLeft = el.scrollWidth - el.clientWidth;
+      return el.scrollLeft;
+    });
+    assert.ok(scrolled > 100, `scrolled right before initial RO delivery: ${scrolled}`);
+    await page.evaluate(() => { (window as unknown as HoldROWindow).__flushOneRO(); });
+    await settled(page);
+    const after = await list.evaluate((el: HTMLElement) => el.scrollLeft);
+    assert.equal(await page.evaluate(() => (window as unknown as HoldROWindow).__deliveredRO), 1);
+    assert.ok(after >= scrolled - 1, `unchanged initial RO delivery must not undo user scroll: ${scrolled} -> ${after}`);
+    assert.deepEqual(errors, []);
+  }
+
+  // 2. A badge width change occurring before the very first ResizeObserver callback delivers must still bring the chosen right-side tab back into view.
+  {
+    const { page, errors } = await open(t, {
+      part: 'tabScroll',
+      width: 360,
+      height: 800,
+      touch: true,
+      reducedMotion: 'no-preference',
+      tabInit: { initial: 'references' },
+      beforeScript: HOLD_RESIZE_OBSERVER,
+    });
+    const list = page.getByRole('tablist', { name: 'Task sections' });
+    await inView(page, 'Task sections');
+    await page.waitForFunction(() => (window as unknown as HoldROWindow).__hasPendingRO());
+    assert.equal(await page.evaluate(() => (window as unknown as HoldROWindow).__deliveredRO), 0);
+
+    // Earlier tabs widen while initial ResizeObserver delivery is still pending.
+    await page.evaluate(() => { (window as unknown as HoldROWindow).__tabControls.setBadge(true); });
+    await list.getByText('128').waitFor();
+    await settled(page);
+    assert.equal(await page.evaluate(() => (window as unknown as HoldROWindow).__deliveredRO), 0);
+    const pushedOut = await list.evaluate((el: HTMLElement) => {
+      const ref = el.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!;
+      const a = ref.getBoundingClientRect();
+      const b = el.getBoundingClientRect();
+      return { right: a.right, viewRight: b.right, scrollLeft: el.scrollLeft };
+    });
+    assert.ok(pushedOut.right > pushedOut.viewRight + 1, `references pushed past right edge before initial RO delivery: ${JSON.stringify(pushedOut)}`);
+
+    // Deliver the single initial ResizeObserver callback; seeded widths catch the early growth and bring References back into view.
+    await page.evaluate(() => { (window as unknown as HoldROWindow).__flushOneRO(); });
+    assert.equal(await page.evaluate(() => (window as unknown as HoldROWindow).__deliveredRO), 1);
+    await inView(page, 'Task sections');
+    const after = await list.evaluate((el: HTMLElement) => el.scrollLeft);
+    assert.ok(after > pushedOut.scrollLeft, `scrollLeft grew on initial RO delivery: ${pushedOut.scrollLeft} -> ${after}`);
+    assert.deepEqual(errors, []);
+  }
 });
