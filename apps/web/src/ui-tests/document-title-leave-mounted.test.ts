@@ -614,6 +614,97 @@ test('document title: Back during a slow title save preserves the latest edit', 
   }
 });
 
+test('document title: editing resumes with the title already read during a save', async () => {
+  const doc: DocRecord = { id: 'doc-1', kind: 'document', title: 'Initial', role: 'edit', live: true, driveId: 'd1' };
+  const { context, tab, patches, navigateTo, waitForPatchResponse } = await openHarness({ 'doc-1': doc });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await navigateTo(doc.id);
+    const field = tab.getByRole('textbox', { name: 'Document title' });
+    const readTitle = (title: string) => tab.waitForFunction((expected: string) =>
+      document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document title"]')?.defaultValue === expected, title);
+    await field.fill('First');
+    await field.blur();
+    await readTitle('First');
+
+    // The document update arrives while the second response is still in transit.
+    await tab.route('**/api/documents/doc-1', async (route: any) => {
+      if (route.request().method() === 'PATCH') await gate;
+      await route.fallback();
+    });
+    const sent = tab.waitForRequest((req: any) => req.method() === 'PATCH');
+    await field.fill('Second');
+    await field.blur();
+    await sent;
+    doc.title = 'Second';
+    const refresh = () => tab.evaluate(() => (window as any).__deftRevalidateDocs());
+    await refresh();
+    await readTitle('Second');
+    const saved = waitForPatchResponse(doc.id, 'Second');
+    release();
+    await saved;
+    doc.role = 'view';
+    await refresh();
+    await tab.getByRole('heading', { name: 'Second' }).waitFor();
+    doc.role = 'edit';
+    await refresh();
+    await field.click();
+    assert.equal(await field.inputValue(), 'Second');
+    await field.blur();
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(patches.map((p) => p.title), ['First', 'Second']);
+  } finally {
+    release();
+    await context.close();
+  }
+});
+
+test('document title: timing out a stalled save releases the next title and warns for a stalled final save', async () => {
+  const doc: DocRecord = { id: 'doc-1', kind: 'document', title: 'Initial', role: 'edit', live: true, driveId: 'd1' };
+  const { context, tab, navigateTo, waitForPatchResponse } = await openHarness({ 'doc-1': doc });
+  try {
+    await navigateTo(doc.id);
+    const field = tab.getByRole('textbox', { name: 'Document title' });
+    await field.waitFor();
+    await tab.evaluate(() => {
+      const original = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (ms) => {
+        if (ms < 20_000 || ms > 30_000) return original(ms);
+        const controller = new AbortController();
+        (window as any).__expireTitle = () => controller.abort(new DOMException('Timed out', 'TimeoutError'));
+        return controller.signal;
+      };
+    });
+    await tab.route('**/api/documents/doc-1', (route: any) => {
+      const req = route.request();
+      if (req.method() === 'PATCH' && req.postDataJSON().title === 'Stalled') return;
+      return route.fallback();
+    });
+    const stall = async () => {
+      const sent = tab.waitForRequest((req: any) => req.method() === 'PATCH' && req.postDataJSON().title === 'Stalled');
+      await field.fill('Stalled');
+      await field.blur();
+      await sent;
+    };
+    const expire = () => tab.evaluate(() => (window as any).__expireTitle?.());
+    await stall();
+    const saved = waitForPatchResponse(doc.id, 'Newest');
+    await field.fill('Newest');
+    await field.blur();
+    await expire();
+    await saved;
+    assert.equal(doc.title, 'Newest');
+    await tab.waitForFunction(() =>
+      document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document title"]')?.defaultValue === 'Newest');
+    await stall();
+    await expire();
+    await tab.getByText('Could not reach the server. Check your connection and try again.', { exact: true }).waitFor();
+  } finally {
+    await context.close();
+  }
+});
+
 test('document title: queued title write is dropped if session scope changes before in-flight save settles', async () => {
   const docs: Record<string, DocRecord> = {
     'doc-1': { id: 'doc-1', kind: 'document', title: 'Original', role: 'edit', live: true, driveId: 'd1' },

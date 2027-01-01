@@ -467,7 +467,8 @@ function runTitleWrite(laneKey: string, lane: TitleWriteLane, entry: QueuedTitle
   lane.inFlight = true;
   const encodedId = encodeURIComponent(entry.target.documentId);
   void sendWrite(
-    () => api.patch(`/api/documents/${encodedId}`, { title: entry.title }, entry.keepalive ? { keepalive: true } : undefined),
+    () => api.patch(`/api/documents/${encodedId}`, { title: entry.title },
+      entry.keepalive ? { keepalive: true } : { signal: AbortSignal.timeout(25_000) }),
     'Could not rename the document',
   ).then((outcome) => {
     const isLatest = lane.seq === entry.seq && lane.queued === null;
@@ -961,7 +962,11 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       && pendingTitleRef.current.scope === scope
       && pendingTitleRef.current.documentId === documentId,
     );
-    if (hasInFlightWrite || (isOwnAck && hasNewerPending)) return;
+    if (hasInFlightWrite || (isOwnAck && hasNewerPending)) {
+      // A remounted field must start from the current title, never an older sync.
+      setTitleSync(null);
+      return;
+    }
 
     pendingTitleRef.current = null;
     committedTitleRef.current = { scope, documentId, title: trimmed };
