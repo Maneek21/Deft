@@ -1267,3 +1267,76 @@ test('A capture follows its existing message and archive rules for a seated revi
     await q("UPDATE agent_employees SET runtime_kind='custom_mcp',slug=$2,is_byoa=true WHERE id=$1", [agent.employee, 'agent-' + agent.employee]);
   }
 });
+
+test('Attention batches readable previews without looking up requesters and withholds unknown previews', { skip }, async (t) => {
+  const { withReaderDraftItemBodies } = await import('../src/lib/attention.js');
+  const msg = messages.mixedPrivateMsg;
+  const id = await insertAction({ org_id: mixedOrgId, user_id: agents.mixedShared.user,
+    agent_employee_id: agents.mixedShared.employee, source: 'mcp', action: 'task_create',
+    params: { title: 'Discussion', source_message_id: msg } });
+  const item = { org_id: mixedOrgId, user_id: mixedPeople.owner.id, source_type: 'agent_action', source_id: id,
+    kind: 'approval', title: 'Review', body: 'Private words', metadata: {}, link: '/chat?message=' + msg };
+  const query = pg.Client.prototype.query;
+  let lookups = 0, ordinary = 0, fail = false, undecided = false;
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
+    if (text?.includes('bound_requester')) lookups++;
+    else if (text?.includes('AS content_reader(action_id, user_id)')) {
+      ordinary++;
+      if (fail) throw new Error('preview temporarily unavailable');
+      if (undecided) {
+        // Make a true ordinary predicate unknown inside PostgreSQL. Keep
+        // the query bindings and the full requester check unchanged.
+        const sql = text.replace(', false) AS visible', ' AND NULL::boolean, false) AS visible');
+        assert.notEqual(sql, text);
+        args[0] = typeof args[0] === 'string' ? sql : { ...args[0], text: sql };
+      }
+    }
+    return Reflect.apply(query, this, args);
+  });
+  assert.deepEqual(await withReaderDraftItemBodies([item, item]), [item, item]);
+  assert.deepEqual([ordinary, lookups], [1, 0]);
+  const [outside] = await withReaderDraftItemBodies([{ ...item, user_id: mixedPeople.admin.id }]);
+  assert.deepEqual([ordinary, lookups], [2, 1]);
+  assert.equal(outside?.body, 'task create');
+  assert.equal(outside?.link, '/inbox?lane=needs_you&action=' + id);
+  undecided = true;
+  assert.deepEqual(await withReaderDraftItemBodies([item]), [item]);
+  assert.deepEqual([ordinary, lookups], [3, 2]);
+  undecided = false;
+  const [missing] = await withReaderDraftItemBodies([{ ...item, source_id: randomUUID() }]);
+  assert.equal(missing?.body, null);
+  assert.ok(missing?.link?.startsWith('/inbox?'));
+  assert.deepEqual([ordinary, lookups], [3, 2], 'a missing request needs no visibility query');
+  fail = true;
+  const [error] = await withReaderDraftItemBodies([item]);
+  assert.equal(error?.body, 'task create');
+  assert.equal(error?.link, outside?.link);
+});
+
+test('Attention keeps reader pairs separate in either order, across roles and workspaces', { skip }, async () => {
+  const { withReaderDraftItemBodies } = await import('../src/lib/attention.js');
+  const person = people.activeMember.id;
+  await q("INSERT INTO org_members(id,org_id,user_id,role) VALUES($1,$2,$3,'admin')", [randomUUID(), mixedOrgId, person]);
+  const own = await insertAction({ user_id: person, params: { title: 'My request' } });
+  const item = { org_id: orgId, user_id: person, source_type: 'agent_action', source_id: own, kind: 'approval',
+    title: 'Review', body: 'Private words', metadata: {}, link: '/chat?message=review' };
+  const guest = { ...item, user_id: people.guest.id };
+  const former = { ...item, user_id: people.leaver.id };
+  for (const [space, msg] of [[rooms.mixedPrivate, messages.mixedPrivateMsg], [rooms.mixedDm, messages.mixedDmMsg]] as const) {
+    await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), space, person]);
+    const id = await insertAction({ org_id: mixedOrgId, user_id: agents.mixedShared.user,
+      agent_employee_id: agents.mixedShared.employee, source: 'mcp', action: 'task_create',
+      params: { title: 'Discussion', source_message_id: msg } });
+    const inside = { ...item, org_id: mixedOrgId, source_id: id, link: '/chat?message=' + msg };
+    const outside = { ...inside, user_id: mixedPeople.admin.id };
+    const wrongWorkspace = { ...inside, org_id: orgId };
+    const hidden = (row: typeof item, body: string | null) =>
+      ({ ...row, body, link: '/inbox?lane=needs_you&action=' + row.source_id });
+    const input = [inside, outside, item, guest, former, wrongWorkspace];
+    const expected = [inside, hidden(outside, 'task create'), item, hidden(guest, 'create task'),
+      hidden(former, 'create task'), hidden(wrongWorkspace, null)];
+    assert.deepEqual(await withReaderDraftItemBodies(input), expected);
+    assert.deepEqual(await withReaderDraftItemBodies(input.reverse()), expected.reverse());
+  }
+});

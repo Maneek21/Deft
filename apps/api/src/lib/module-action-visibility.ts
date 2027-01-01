@@ -265,6 +265,13 @@ export function actionContentStateSql(
 /** What Deft hands an agent to pick up (workers/handlers/agent-employee-*.ts). All else of an agent is something it did, or asks to do. */
 const AGENT_WORK_ACTIONS = ['chat_mention', 'task_assigned', 'heartbeat_tick', 'trigger_dispatch'] as const;
 
+/** Sufficient for 'told' without knowing who asked or who was assigned.
+ * A false answer still needs the full rule on this same snapshot. */
+export function ordinarilyToldSql(role: string | undefined, userId: string | SQL, orgId: string, scope: ActionRuleScope): SQL {
+  const { outOfScope, rooms, readable, told } = actionContentParts(role, userId, orgId, scope);
+  return sql`COALESCE((NOT ${outOfScope} AND ${rooms} AND ${readable} AND ${told}), false)`;
+}
+
 /**
  * What an agent did that says in its result what it wrote, under a key that
  * `actionTargetsReadableSql` reads. A new kind is told to nobody on this

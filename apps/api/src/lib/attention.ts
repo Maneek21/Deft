@@ -31,7 +31,7 @@ import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task
 import { signOffNoticeVisibleSql } from './task-sign-off-sql.js';
 import { taskProjectHiddenFromGuestSql } from './project-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
-import { contentVisibleByReader } from './action-content.js';
+import { previewContentByReader } from './action-content.js';
 import { onEventSql } from './event-people.js';
 import { visibleDocumentIdViewOrEditSql } from './document-access.js';
 import { sheetsEnabled } from './sheets-enabled.js';
@@ -526,7 +526,8 @@ async function requestsTold(items: readonly ReaderItem[]): Promise<(item: Reader
   }
   const told = new Set<string>();
   for (const { org_id, role, items: asked } of groups.values()) {
-    const byReader = await contentVisibleByReader({ org_id, role }, [...new Set(asked.map((item) => item.user_id))], [...new Set(asked.map((item) => item.source_id!))]);
+    const byReader = await previewContentByReader({ org_id, role },
+      asked.map((item) => ({ reader_id: item.user_id, id: item.source_id! })));
     for (const [user_id, actionIds] of byReader) for (const actionId of actionIds) told.add(key({ org_id, user_id }, actionId));
   }
   return (item) => told.has(key(item, item.source_id!));
@@ -553,27 +554,38 @@ export async function withReaderDraftItemBodies<T extends ReaderItem>(items: rea
   const orgIds = [...new Set(approvals.map((item) => item.org_id))];
   const actions = await db.select({ id: agentActions.id, org_id: agentActions.org_id, action: agentActions.action, user_id: agentActions.user_id })
     .from(agentActions)
-    .where(and(inArray(agentActions.id, ids), inArray(agentActions.org_id, orgIds)));
+    .where(and(inArray(agentActions.id, ids), inArray(agentActions.org_id, orgIds)))
+    .catch(() => {
+      console.warn('[attention] approval lookup failed, withholding previews');
+      return [];
+    });
   const byId = new Map(actions.map((action) => [action.id, action]));
   const kindOf = (action: { action: string }) => action.action.replaceAll('_', ' ');
   // Even an item with no body can have a chat link naming a cited message.
   const toCheck = approvals.filter((item) => {
-    if (item.link?.startsWith('/chat?')) return true;
     const action = byId.get(item.source_id as string);
-    return action && action.org_id === item.org_id && action.action !== 'edit_document'
+    if (!action || action.org_id !== item.org_id) return false;
+    if (item.link?.startsWith('/chat?')) return true;
+    return action.action !== 'edit_document'
       && !isDraftTextAction(action.action) && item.body !== null && item.body !== kindOf(action);
   });
-  const toldTo = told ? (item: ReaderItem) => told.has(item.source_id!) : await requestsTold(toCheck);
+  const toldTo = told ? (item: ReaderItem) => told.has(item.source_id!) : await requestsTold(toCheck).catch(() => {
+    console.warn('[attention] approval visibility check failed, withholding previews');
+    return () => false;
+  });
   const withheld = new Set<ReaderItem>(toCheck.filter((item) => !toldTo(item)));
   return items.map((item) => {
     if (item.kind !== 'approval' || item.source_type !== 'agent_action' || typeof item.source_id !== 'string') return item;
     const action = byId.get(item.source_id);
     const named = objectMetadata(item.metadata).action;
-    const hide = withheld.has(item);
+    const hide = !action || action.org_id !== item.org_id || withheld.has(item);
     if (hide && item.link?.startsWith('/chat?')) {
       item = { ...item, link: `/inbox?lane=needs_you&action=${encodeURIComponent(item.source_id)}` };
     }
-    if (!action || action.org_id !== item.org_id) return isDraftTextAction(named) ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
+    if (!action || action.org_id !== item.org_id) {
+      if (isDraftTextAction(named)) return { ...item, body: DOCUMENT_DRAFT_ITEM_BODY };
+      return { ...item, body: null };
+    }
     // M7 consult O-F4: an edit's summary only for its asker.
     if (action.action === 'edit_document') return action.user_id === item.user_id ? item : { ...item, body: EDIT_SUMMARY_HIDDEN };
     if (hide && !isDraftTextAction(action.action)) return { ...item, body: kindOf(action) };

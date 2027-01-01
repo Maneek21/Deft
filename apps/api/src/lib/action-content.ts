@@ -5,7 +5,7 @@ import { withAgentsTold } from './agent-action-people.js';
 import { reviewsActionSql } from './agent-action-review-gate.js';
 import { ONE_SNAPSHOT, readActionRuleScope } from './agent-action-rule-scope.js';
 import { db } from './db.js';
-import { actionContentStateSql } from './module-action-visibility.js';
+import { actionContentStateSql, ordinarilyToldSql } from './module-action-visibility.js';
 
 /*
  * Which actions a person is told in full (`actionContentVisibleSql`,
@@ -36,6 +36,7 @@ export const actionRowVersion = () => sql<string>`agent_actions.xmin::text`;
 /** The answers for each of `readerIds`, people of one workspace and role, on the snapshot of `tx` (`ONE_SNAPSHOT`). */
 async function answersByReader(
   tx: Tx, readers: { org_id: string; role?: string | null }, readerIds: readonly string[], actionIds: readonly string[], options: Options = {},
+  previewPairs?: readonly { reader_id: string; id: string }[],
 ): Promise<Map<string, Map<string, { visible: boolean; version: string }>>> {
   const answers = new Map(readerIds.map((id) => [id, new Map<string, { visible: boolean; version: string }>()]));
   if (answers.size === 0 || actionIds.length === 0) return answers;
@@ -44,9 +45,27 @@ async function answersByReader(
   if (!scope) return answers;
   // One reader is named directly, several are rows of the statement.
   const reader: string | SQL = answers.size === 1 ? readerIds[0]! : sql.raw('content_reader.user_id');
-  const from = answers.size === 1 ? sql`${agentActions}`
+  let from = answers.size === 1 ? sql`${agentActions}`
     : sql`${agentActions} CROSS JOIN unnest(${sql.param([...answers.keys()])}::text[]) AS content_reader(user_id)`;
   type Asked = { reader_id: string; id: string };
+  if (previewPairs) {
+    // Delivery can mix several readers of the same item. Keep the pairs
+    // together and ask the expensive requester rule only for unresolved ones.
+    const pairs = (items: readonly Asked[]) => sql`${agentActions}
+      JOIN unnest(${sql.param(items.map((item) => item.id))}::text[],
+                  ${sql.param(items.map((item) => item.reader_id))}::text[])
+        AS content_reader(action_id, user_id) ON content_reader.action_id = ${agentActions.id}`;
+    const ordinary = await tx.execute(sql`SELECT ${reader}::text AS reader_id, ${agentActions.id} AS id,
+        ${actionRowVersion()} AS version, ${ordinarilyToldSql(readers.role ?? undefined, reader, readers.org_id, scope)} AS visible
+      FROM ${pairs(previewPairs)} WHERE ${among(actionIds)}`);
+    const unresolved: Asked[] = [];
+    for (const row of ordinary.rows as Array<Asked & { visible: boolean | null; version: string }>) {
+      if (row.visible === true) answers.get(row.reader_id)!.set(row.id, { visible: true, version: row.version });
+      else if (row.visible === false) unresolved.push(row);
+    }
+    if (!unresolved.length) return answers;
+    from = pairs(unresolved);
+  }
   const { rows } = await tx.execute(sql`SELECT ${reader}::text AS reader_id, ${agentActions.id} AS id, ${actionRowVersion()} AS version,
       ${actionContentStateSql(readers.role ?? undefined, reader, readers.org_id, scope)} AS state
     FROM ${from} WHERE ${among(actionIds)}`) as unknown as { rows: Array<Asked & { version: string; state: 'told' | 'decides' | null }> };
@@ -74,6 +93,17 @@ export async function contentVisibleByReader(
 ): Promise<Map<string, Set<string>>> {
   if (actionIds.length === 0) return new Map(readerIds.map((id) => [id, new Set()]));
   const answers = await db.transaction((tx) => answersByReader(tx, readers, readerIds, actionIds), ONE_SNAPSHOT);
+  return new Map([...answers].map(([id, of]) => [id, told(of)]));
+}
+
+/** Resolve only the requested Attention previews, never the cross product. */
+export async function previewContentByReader(
+  readers: { org_id: string; role?: string }, pairs: readonly { reader_id: string; id: string }[],
+): Promise<Map<string, Set<string>>> {
+  if (!pairs.length) return new Map();
+  const unique = [...new Map(pairs.map((p) => [JSON.stringify([p.reader_id, p.id]), p])).values()];
+  const answers = await db.transaction((tx) => answersByReader(tx, readers, unique.map((p) => p.reader_id),
+    unique.map((p) => p.id), {}, unique), ONE_SNAPSHOT);
   return new Map([...answers].map(([id, of]) => [id, told(of)]));
 }
 
