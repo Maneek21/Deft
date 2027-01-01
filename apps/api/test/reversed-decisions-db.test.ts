@@ -59,12 +59,14 @@ before(async () => {
     await q("INSERT INTO team_resources(id,org_id,team_id,resource_type,resource_id,label,created_by) VALUES($1,$2,$3,'wiki_page',$4,$5,$6)", [randomUUID(), orgId, teamId, id, title, ana]);
   }
   const { wikiRoutes } = await import('../src/routes/wiki.js');
+  const { decisionRoutes } = await import('../src/routes/decisions.js');
   app = new Hono();
   app.use('*', async (c, next) => {
     c.set('user', { id: ana, org_id: orgId, role: 'member', email: `${ana}@example.test` } as any);
     await next();
   });
   app.route('/api/wiki', wikiRoutes);
+  app.route('/api/decisions', decisionRoutes);
 });
 
 after(async () => {
@@ -155,4 +157,89 @@ test('an answer is made from sources that say what was reversed', { skip }, asyn
   assert.deepEqual(both.map((id) => of(id).is_reversed), [true, false]);
   const { text } = buildKnowledgeAnswerContext(both.map((id) => ({ ...of(id), content: 'x' })));
   assert.equal(text.match(/This decision was reversed: it no longer holds\./g)?.length, 1);
+});
+
+test('decision listing validates page and limit bounds and preserves filters', { skip }, async () => {
+  const d1 = randomUUID(), d2 = randomUUID(), d3 = randomUUID();
+  const extraIds = [d1, d2, d3];
+  try {
+    for (const [index, id] of extraIds.entries()) {
+      await q(
+        `INSERT INTO wiki_pages(id,org_id,scope,type,title,slug,summary,content,confidence,tags,created_via,created_at,updated_at)
+         VALUES($1,$2,'org','decision',$3,$4,NULL,$5,0.8,$6,'manual',now() + $7 * interval '1 minute',now() + $7 * interval '1 minute')`,
+        [id, orgId, `Berth schedule ${index + 1}`, `berth-${index + 1}-${orgId}`, `Berth note ${index + 1}.`, ['harbour'], 10 + index],
+      );
+    }
+
+    for (const path of ['/api/decisions', '/api/decisions?page=&limit=']) {
+      const res = await (await get(path)).json() as any;
+      assert.equal(res.page, 1, path);
+      assert.equal(res.limit, 20, path);
+      assert.equal(res.decisions.length, 5, path);
+    }
+
+    const page1 = await (await get('/api/decisions?query=Berth%20schedule&page=1&limit=2')).json() as any;
+    assert.equal(page1.page, 1);
+    assert.equal(page1.limit, 2);
+    assert.deepEqual(page1.decisions.map((d: any) => d.id), [d3, d2]);
+
+    const page2 = await (await get('/api/decisions?query=Berth%20schedule&page=2&limit=2')).json() as any;
+    assert.equal(page2.page, 2);
+    assert.equal(page2.limit, 2);
+    assert.deepEqual(page2.decisions.map((d: any) => d.id), [d1]);
+
+    const page3 = await (await get('/api/decisions?query=Berth%20schedule&page=3&limit=2')).json() as any;
+    assert.equal(page3.page, 3);
+    assert.equal(page3.limit, 2);
+    assert.equal(page3.decisions.length, 0);
+
+    const maxLimit = await (await get('/api/decisions?limit=100')).json() as any;
+    assert.equal(maxLimit.page, 1);
+    assert.equal(maxLimit.limit, 100);
+    assert.equal(maxLimit.decisions.length, 5);
+
+    const maxPage = await (await get('/api/decisions?page=21474837&limit=100')).json() as any;
+    assert.equal(maxPage.page, 21_474_837);
+    assert.equal(maxPage.limit, 100);
+    assert.equal(maxPage.decisions.length, 0);
+
+    const filtered = await (await get('/api/decisions?query=ferry%20leaves')).json() as any;
+    assert.deepEqual(
+      new Set(filtered.decisions.map((d: any) => d.id)),
+      new Set([old.id, current.id]),
+    );
+    assert.equal(filtered.decisions.find((d: any) => d.id === old.id)?.is_reversed, true);
+    assert.equal(filtered.decisions.find((d: any) => d.id === current.id)?.is_reversed, false);
+
+    const emptySpace = await (await get(`/api/decisions?space_id=${randomUUID()}`)).json() as any;
+    assert.equal(emptySpace.decisions.length, 0);
+
+    for (const badQuery of [
+      'page=0',
+      'page=-1',
+      'page=abc',
+      'page=2junk',
+      'page=1.5',
+      'page=1e2',
+      'page=21474838',
+      'page=999999999',
+      'page=999999999999999999999',
+      'limit=0',
+      'limit=-5',
+      'limit=abc',
+      'limit=2junk',
+      'limit=1.5',
+      'limit=1e2',
+      'limit=101',
+      'limit=999999999999999999999',
+    ]) {
+      const res = await app.request(`/api/decisions?${badQuery}`);
+      assert.equal(res.status, 400, badQuery);
+      const body = await res.json() as { error: string; code: string };
+      assert.equal(body.code, 'VALIDATION_ERROR', badQuery);
+      assert.ok(body.error.length > 0, badQuery);
+    }
+  } finally {
+    await q('DELETE FROM wiki_pages WHERE org_id = $1 AND id = ANY($2::text[])', [orgId, extraIds]);
+  }
 });

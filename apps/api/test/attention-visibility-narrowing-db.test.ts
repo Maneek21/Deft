@@ -1432,3 +1432,120 @@ test('mark-all-seen marks thousands of items and records an event for each, in o
   [orgId, people.owner]);
   assert.deepEqual(rows[0], { seen: many, events: many });
 });
+
+test('mark-all-seen validates request body and lane before writing items or events while preserving visibility', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { Hono } = await import('hono');
+  const { attentionRoutes } = await import('../src/routes/attention.js');
+  const caller = randomUUID();
+  const needsYouId = randomUUID();
+  const updatesId = randomUUID();
+  const hiddenId = randomUUID();
+  await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,'Mark Seen Caller','human',false)", [caller, `${caller}@example.test`]);
+  await q("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)", [randomUUID(), orgId, caller]);
+
+  try {
+    await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,dedupe_key,source_type,source_id,title)
+      VALUES($1,$4,$5,'test','needs_you',$1,'task',$6,'needs you item'),
+            ($2,$4,$5,'test','updates',$2,'task',$7,'updates item'),
+            ($3,$4,$5,'test','needs_you',$3,'message',$8,'hidden room item')`,
+    [needsYouId, updatesId, hiddenId, orgId, caller, randomUUID(), randomUUID(), messagesByRoom[rooms.adminOnly]]);
+
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('user' as never, { id: caller, org_id: orgId, email: `${caller}@example.test`, role: 'member' } as never);
+      await next();
+    });
+    app.route('/api/attention', attentionRoutes);
+
+    const reset = async () => {
+      await q("UPDATE attention_items SET state='open_unseen', seen_at=NULL WHERE org_id=$1 AND user_id=$2", [orgId, caller]);
+      await q('DELETE FROM attention_events WHERE org_id=$1 AND user_id=$2', [orgId, caller]);
+    };
+    const snapshot = async () => {
+      const itemsRes = await q('SELECT id, state FROM attention_items WHERE org_id=$1 AND user_id=$2', [orgId, caller]);
+      const states = Object.fromEntries(itemsRes.rows.map((row: { id: string; state: string }) => [row.id, row.state]));
+      const eventsRes = await q('SELECT count(*)::int AS n FROM attention_events WHERE org_id=$1 AND user_id=$2', [orgId, caller]);
+      return {
+        needsYou: states[needsYouId],
+        updates: states[updatesId],
+        hidden: states[hiddenId],
+        events: eventsRes.rows[0]!.n as number,
+      };
+    };
+
+    const invalidCases: Array<[string, string]> = [
+      ['invalid lane', JSON.stringify({ lane: 'invalid' })],
+      ['all lane literal', JSON.stringify({ lane: 'all' })],
+      ['empty string lane', JSON.stringify({ lane: '' })],
+      ['numeric lane', JSON.stringify({ lane: 123 })],
+      ['boolean lane', JSON.stringify({ lane: true })],
+      ['array lane', JSON.stringify({ lane: ['needs_you'] })],
+      ['misspelled lane key', JSON.stringify({ lan: 'needs_you' })],
+      ['extra unknown key', JSON.stringify({ lane: 'needs_you', extra: true })],
+      ['only unknown key', JSON.stringify({ extra: 1 })],
+      ['json null', 'null'],
+      ['json array', '[]'],
+      ['json string', '"needs_you"'],
+      ['malformed json', '{'],
+      ['whitespace spaces', '   '],
+      ['whitespace newline tab', '\n\t'],
+    ];
+
+    for (const [label, body] of invalidCases) {
+      const response = await app.request('/api/attention/mark-all-seen', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      });
+      assert.equal(response.status, 400, label);
+      const json = await response.json() as { error: string; code: string };
+      assert.equal(json.code, 'VALIDATION_ERROR', label);
+      assert.equal(typeof json.error, 'string', label);
+      assert.deepEqual(await snapshot(), {
+        needsYou: 'open_unseen',
+        updates: 'open_unseen',
+        hidden: 'open_unseen',
+        events: 0,
+      }, `${label}: items and events unchanged`);
+    }
+
+    let res = await app.request('/api/attention/mark-all-seen', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ lane: 'needs_you' }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { updated: 1 });
+    assert.deepEqual(await snapshot(), { needsYou: 'open_seen', updates: 'open_unseen', hidden: 'open_unseen', events: 1 });
+
+    await reset();
+    res = await app.request('/api/attention/mark-all-seen', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ lane: 'updates' }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { updated: 1 });
+    assert.deepEqual(await snapshot(), { needsYou: 'open_unseen', updates: 'open_seen', hidden: 'open_unseen', events: 1 });
+
+    const allLaneRequests: Array<[string, { method: 'POST'; headers?: Record<string, string>; body?: string }]> = [
+      ['null lane', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lane: null }) }],
+      ['empty object', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }],
+      ['empty body no header', { method: 'POST' }],
+      ['empty body with json header', { method: 'POST', headers: { 'content-type': 'application/json' } }],
+    ];
+    for (const [label, init] of allLaneRequests) {
+      await reset();
+      res = await app.request('/api/attention/mark-all-seen', init);
+      assert.equal(res.status, 200, label);
+      assert.deepEqual(await res.json(), { updated: 2 }, label);
+      assert.deepEqual(await snapshot(), { needsYou: 'open_seen', updates: 'open_seen', hidden: 'open_unseen', events: 2 }, label);
+    }
+  } finally {
+    await q('DELETE FROM attention_events WHERE org_id=$1 AND user_id=$2', [orgId, caller]);
+    await q('DELETE FROM attention_items WHERE org_id=$1 AND user_id=$2', [orgId, caller]);
+    await q('DELETE FROM org_members WHERE org_id=$1 AND user_id=$2', [orgId, caller]);
+    await q('DELETE FROM users WHERE id=$1', [caller]);
+  }
+});

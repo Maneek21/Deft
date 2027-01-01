@@ -1,6 +1,6 @@
 # Apps and App packages
 
-For Deft v0.3.0-preview.181.
+For Deft v0.3.0-preview.182.
 
 An **app** is what you install, build, and turn on or off in Deft. It adds record types, fields, links and views (boards, tables, timelines, forms and record pages) to your workspace. You describe it in one **app file**, `deft.module.json`. "Module" is the name of that file format in the code and on the command line; everything you see in Deft calls it an app.
 
@@ -45,7 +45,7 @@ App packages are for Deft's own Email, a self-hosted developer preview (hosted D
 - App packages are off by default on a self-hosted install, and developer pairing is off on hosted workspaces. Apps made from an app file need neither setting. Hosted Deft has no Email: new hosted workspaces get no Email helper.
 - Asking for a permission is a request for review, not a grant. A connected package is staged first; an owner or admin reviews it, binds an eligible provider, and activates it.
 
-For the self-hosted Email developer preview, use the [Email reference implementation](https://github.com/Maneek21/deft-email) and the versions in the `compatibility.json` attached to the Email release you install. Check the required Deft version before installation. The Apps browser profile alone does not establish compatibility with a particular Email release. The [App author guide](connected-app-author-guide.md) and [App Run operations guide](app-run-operations.md) cover packages and their runtime for operators.
+For the self-hosted Email developer preview, use the [Email reference implementation](https://github.com/Maneek21/deft-email) and the versions in the `compatibility.json` attached to its 1.9.0 preview releases. Check the required Deft version before installation. The separate Email program, 0.3.0, is installed on its own and has no such file: follow [its own guide](https://github.com/Maneek21/deft-email/blob/mail-v0.3.0/mail/README.md), and make a backup before you update it, as its [release notes](https://github.com/Maneek21/deft-email/releases/tag/mail-v0.3.0) say. The Apps browser profile alone does not establish compatibility with a particular Email release. The [App author guide](connected-app-author-guide.md) and [App Run operations guide](app-run-operations.md) cover packages and their runtime for operators.
 
 ## Know who can access the records
 

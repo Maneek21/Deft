@@ -10,6 +10,7 @@ import { after, before, test } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { ensureTwoStepTables } from './fixtures/two-step-tables.js';
 
 const url = safeTestDatabaseUrl();
 const org = randomUUID();
@@ -31,6 +32,7 @@ let routes: Hono;
 before(async () => {
   if (!url) return;
   assert.equal(process.env.DATABASE_URL, url);
+  await ensureTwoStepTables(url);
   client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
   await client.connect();
   await client.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, 'Offboarding names', $2)`, [org, `offboard-${org}`]);
@@ -170,4 +172,194 @@ test('channel management has no fallback when the replacement is inactive, a gue
   await client!.query('UPDATE spaces SET created_by = $2 WHERE id = $1', [id, people.admin]);
   assert.equal((await removeMember(people.admin, null)).status, 200);
   assert.equal(await creator(), people.admin);
+});
+
+test('offboarding preview enforces removal eligibility and omits counts when refused', { skip: !url }, async () => {
+  const eligOrg = randomUUID();
+  const foreignOrg = randomUUID();
+  const actors = {
+    owner: randomUUID(),
+    admin: randomUUID(),
+    peerAdmin: randomUUID(),
+    formerAdmin: randomUUID(),
+    fixedPersonalAgent: randomUUID(),
+    otherPersonalAgent: randomUUID(),
+    ordinaryMember: randomUUID(),
+    inactiveFormerAdmin: randomUUID(),
+    foreignOwner: randomUUID(),
+    foreignMember: randomUUID(),
+  };
+  const allUserIds = Object.values(actors);
+  const fixedEmployeeId = randomUUID();
+  const otherEmployeeId = randomUUID();
+  const eligSpace = randomUUID();
+  const foreignSpace = randomUUID();
+  const eligProject = randomUUID();
+  const foreignProject = randomUUID();
+
+  try {
+    await client!.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, 'Preview eligibility', $2), ($3, 'Foreign preview org', $4)`,
+      [eligOrg, `preview-elig-${eligOrg}`, foreignOrg, `preview-foreign-${foreignOrg}`]);
+
+    const agentUsers = new Set<string>([actors.fixedPersonalAgent, actors.otherPersonalAgent]);
+    for (const [label, id] of Object.entries(actors)) {
+      const isAgent = agentUsers.has(id);
+      await client!.query(
+        `INSERT INTO users (id, email, name, kind, is_agent, password_hash) VALUES ($1, $2, $3, $4, $5, 'hash')`,
+        [id, `${id}@example.test`, `synth-${label}`, isAgent ? 'agent' : 'human', isAgent],
+      );
+    }
+
+    const memberships: Array<[string, string, string, boolean]> = [
+      [eligOrg, actors.owner, 'owner', true],
+      [eligOrg, actors.admin, 'admin', true],
+      [eligOrg, actors.peerAdmin, 'admin', true],
+      [eligOrg, actors.formerAdmin, 'member', true],
+      [eligOrg, actors.fixedPersonalAgent, 'member', true],
+      [eligOrg, actors.otherPersonalAgent, 'member', true],
+      [eligOrg, actors.ordinaryMember, 'member', true],
+      [eligOrg, actors.inactiveFormerAdmin, 'member', false],
+      [foreignOrg, actors.foreignOwner, 'owner', true],
+      [foreignOrg, actors.foreignMember, 'member', true],
+    ];
+    for (const [orgId, userId, role, isActive] of memberships) {
+      await client!.query(
+        `INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, $4, $5)`,
+        [randomUUID(), orgId, userId, role, isActive],
+      );
+    }
+
+    // Formerly privileged memberships stay owner-only after demotion.
+    for (const userId of [actors.formerAdmin, actors.inactiveFormerAdmin]) {
+      await client!.query(
+        `INSERT INTO org_member_privilege_history (org_id, user_id, first_generation) VALUES ($1, $2, 1)`,
+        [eligOrg, userId],
+      );
+    }
+
+    await client!.query(
+      `INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_byoa, is_active, runtime_kind, created_by, trust_level, heartbeat_overrides)
+       VALUES ($1, $2, $3, 'Synth Fixed Agent', $4, 'custom', 'Synthetic test prompt', true, true, 'claude_code', $5, 'autonomous', '{"personal_agent":"claude"}'::jsonb),
+              ($6, $2, $7, 'Synth Peer Agent', $8, 'custom', 'Synthetic test prompt', true, true, 'codex', $9, 'autonomous', '{}'::jsonb)`,
+      [
+        fixedEmployeeId, eligOrg, actors.fixedPersonalAgent, `synth-fixed-${fixedEmployeeId}`, actors.owner,
+        otherEmployeeId, actors.otherPersonalAgent, `synth-peer-${otherEmployeeId}`, actors.peerAdmin,
+      ],
+    );
+    await client!.query(`UPDATE users SET agent_employee_id = $2 WHERE id = $1`, [actors.fixedPersonalAgent, fixedEmployeeId]);
+    await client!.query(`UPDATE users SET agent_employee_id = $2 WHERE id = $1`, [actors.otherPersonalAgent, otherEmployeeId]);
+
+    // Give every target one room and one open task so refused previews prove counts are withheld.
+    await client!.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'synth-private', 'private', $3)`,
+      [eligSpace, eligOrg, actors.owner]);
+    await client!.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'foreign-private', 'private', $3)`,
+      [foreignSpace, foreignOrg, actors.foreignOwner]);
+    const eligTargets = [
+      actors.owner, actors.admin, actors.peerAdmin, actors.formerAdmin,
+      actors.fixedPersonalAgent, actors.otherPersonalAgent, actors.ordinaryMember, actors.inactiveFormerAdmin,
+    ];
+    for (const userId of eligTargets) {
+      await client!.query(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`, [randomUUID(), eligSpace, userId]);
+    }
+    for (const userId of [actors.foreignOwner, actors.foreignMember]) {
+      await client!.query(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`, [randomUUID(), foreignSpace, userId]);
+    }
+
+    await client!.query(`INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, 'Elig project', $3, $4)`,
+      [eligProject, eligOrg, `E${eligProject.slice(0, 6)}`.toUpperCase(), actors.owner]);
+    await client!.query(`INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, 'Foreign project', $3, $4)`,
+      [foreignProject, foreignOrg, `F${foreignProject.slice(0, 6)}`.toUpperCase(), actors.foreignOwner]);
+
+    for (let i = 0; i < eligTargets.length; i += 1) {
+      const targetId = eligTargets[i]!;
+      await client!.query(
+        `INSERT INTO tasks (id, org_id, project_id, title, status, priority, assignee_id, created_by, number, metadata)
+         VALUES ($1, $2, $3, $4, 'todo', 'p2', $5, $6, $7, '{}'::jsonb)`,
+        [randomUUID(), eligOrg, eligProject, `synth-task-${i + 1}`, targetId, actors.owner, i + 1],
+      );
+    }
+    for (const [idx, targetId] of [actors.foreignOwner, actors.foreignMember].entries()) {
+      await client!.query(
+        `INSERT INTO tasks (id, org_id, project_id, title, status, priority, assignee_id, created_by, number, metadata)
+         VALUES ($1, $2, $3, $4, 'todo', 'p2', $5, $6, $7, '{}'::jsonb)`,
+        [randomUUID(), foreignOrg, foreignProject, `foreign-task-${idx + 1}`, targetId, actors.foreignOwner, idx + 1],
+      );
+    }
+
+    const requestPreview = async (viewerId: string, viewerRole: 'owner' | 'admin', targetId: string) => {
+      const app = new Hono();
+      app.use('*', async (c, next) => {
+        c.set('user', { id: viewerId, org_id: eligOrg, email: `${viewerId}@example.test`, sid: 'offboard-elig-test', role: viewerRole } as never);
+        await next();
+      });
+      app.route('/api/members', routes);
+      const response = await app.request(`/api/members/${targetId}/offboarding-preview`);
+      const body = await response.json() as {
+        code?: string;
+        error?: string;
+        counts?: { spaces: number; primary_open_tasks: number };
+      };
+      return { status: response.status, body };
+    };
+
+    type PreviewResponse = Awaited<ReturnType<typeof requestPreview>>;
+    const assertRefused = (
+      res: PreviewResponse,
+      expectedStatus: 403 | 404,
+      expectedCode: 'FORBIDDEN' | 'NOT_FOUND',
+      errorPattern: RegExp,
+    ) => {
+      assert.equal(res.status, expectedStatus, JSON.stringify(res.body));
+      assert.equal(res.body.code, expectedCode, JSON.stringify(res.body));
+      assert.match(String(res.body.error ?? ''), errorPattern);
+      assert.deepEqual(Object.keys(res.body).sort(), ['code', 'error'], 'no counts or other preview data');
+    };
+
+    const assertAllowed = (res: PreviewResponse) => {
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.counts?.spaces, 1);
+      assert.equal(res.body.counts?.primary_open_tasks, 1);
+    };
+
+    // Self is refused before counts for both admin and owner.
+    assertRefused(await requestPreview(actors.admin, 'admin', actors.admin), 403, 'FORBIDDEN', /cannot remove yourself/i);
+    assertRefused(await requestPreview(actors.owner, 'owner', actors.owner), 403, 'FORBIDDEN', /cannot remove yourself/i);
+
+    // Org owner remains refused to an admin.
+    assertRefused(await requestPreview(actors.admin, 'admin', actors.owner), 403, 'FORBIDDEN', /cannot remove the org owner/i);
+
+    // Admin peer and formerly privileged accounts are owner-only.
+    assertRefused(await requestPreview(actors.admin, 'admin', actors.peerAdmin), 403, 'FORBIDDEN', /only the owner/i);
+    assertAllowed(await requestPreview(actors.owner, 'owner', actors.peerAdmin));
+    assertRefused(await requestPreview(actors.admin, 'admin', actors.formerAdmin), 403, 'FORBIDDEN', /only the owner/i);
+    assertAllowed(await requestPreview(actors.owner, 'owner', actors.formerAdmin));
+
+    // Fixed personal agent account is refused to both admin and owner; another person's personal agent is refused to non-owners.
+    assertRefused(await requestPreview(actors.admin, 'admin', actors.fixedPersonalAgent), 403, 'FORBIDDEN', /settings of a personal agent are fixed/i);
+    assertRefused(await requestPreview(actors.owner, 'owner', actors.fixedPersonalAgent), 403, 'FORBIDDEN', /settings of a personal agent are fixed/i);
+    assertRefused(await requestPreview(actors.admin, 'admin', actors.otherPersonalAgent), 403, 'FORBIDDEN', /only the owner of this personal agent/i);
+    assertRefused(await requestPreview(actors.owner, 'owner', actors.otherPersonalAgent), 403, 'FORBIDDEN', /only the owner of this personal agent/i);
+    assertAllowed(await requestPreview(actors.peerAdmin, 'admin', actors.otherPersonalAgent));
+
+    // Ordinary active member remains previewable by both admin and owner.
+    assertAllowed(await requestPreview(actors.admin, 'admin', actors.ordinaryMember));
+    assertAllowed(await requestPreview(actors.owner, 'owner', actors.ordinaryMember));
+
+    // Out-of-workspace and inactive targets fail as 404 before eligibility checks.
+    assertRefused(await requestPreview(actors.admin, 'admin', actors.foreignMember), 404, 'NOT_FOUND', /member not found/i);
+    assertRefused(await requestPreview(actors.owner, 'owner', actors.foreignMember), 404, 'NOT_FOUND', /member not found/i);
+    assertRefused(await requestPreview(actors.admin, 'admin', actors.foreignOwner), 404, 'NOT_FOUND', /member not found/i);
+    assertRefused(await requestPreview(actors.admin, 'admin', actors.inactiveFormerAdmin), 404, 'NOT_FOUND', /member not found/i);
+  } finally {
+    await client!.query(`UPDATE users SET agent_employee_id = NULL WHERE id = ANY($1::text[])`, [allUserIds]);
+    await client!.query(`DELETE FROM tasks WHERE org_id = ANY($1::text[])`, [[eligOrg, foreignOrg]]);
+    await client!.query(`DELETE FROM projects WHERE org_id = ANY($1::text[])`, [[eligOrg, foreignOrg]]);
+    await client!.query(`DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = ANY($1::text[]))`, [[eligOrg, foreignOrg]]);
+    await client!.query(`DELETE FROM spaces WHERE org_id = ANY($1::text[])`, [[eligOrg, foreignOrg]]);
+    await client!.query(`DELETE FROM agent_employees WHERE org_id = ANY($1::text[])`, [[eligOrg, foreignOrg]]);
+    await client!.query(`DELETE FROM org_member_privilege_history WHERE org_id = ANY($1::text[])`, [[eligOrg, foreignOrg]]);
+    await client!.query(`DELETE FROM org_members WHERE org_id = ANY($1::text[])`, [[eligOrg, foreignOrg]]);
+    await client!.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [allUserIds]);
+    await client!.query(`DELETE FROM orgs WHERE id = ANY($1::text[])`, [[eligOrg, foreignOrg]]);
+  }
 });

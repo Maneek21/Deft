@@ -57,6 +57,11 @@ async function bundleOf(contents: string): Promise<string> {
 }
 
 type Item = { name: string; status: string; message: string };
+const signIn = (tab: any, who: string) => tab.evaluate((token: string) => {
+  localStorage.setItem('deft-access-token', token);
+  localStorage.setItem('deft-refresh-token', token);
+}, who);
+
 /** Two uploads start in the same tick, so their requests may arrive in either order. */
 const sorted = (names: string[]): string[] => [...names].sort();
 const itemsOf = (tab: any): Promise<Item[]> => tab.$$eval('li', (rows: Element[]) => rows.map((row) => ({
@@ -82,6 +87,7 @@ test('mounted: files switched off while uploads wait, nothing more is sent; what
       return route.abort();
     });
     await tab.goto(`${ORIGIN}/upload-queue`);
+    await signIn(tab, 'priya');
     await tab.addScriptTag({ content: await bundle() });
     await tab.waitForFunction(() => typeof (window as any).__add === 'function');
 
@@ -127,6 +133,7 @@ test('mounted: files off and straight back on: what was cancelled still says fil
       return route.abort();
     });
     await tab.goto(`${ORIGIN}/upload-queue`);
+    await signIn(tab, 'priya');
     await tab.addScriptTag({ content: await bundle() });
     await tab.waitForFunction(() => typeof (window as any).__add === 'function');
 
@@ -189,6 +196,7 @@ createRoot(document.getElementById('root')).render(createElement(Harness));`);
       return route.abort();
     });
     await tab.goto(`${ORIGIN}/uploads`);
+    await signIn(tab, 'priya');
     await tab.addScriptTag({ content: script });
     await tab.waitForFunction(() => typeof (window as any).__drive === 'function');
 
@@ -234,8 +242,7 @@ createRoot(document.getElementById('root')).render(createElement(Harness));`);
       if (name === 'first.txt') answer = reply; else await reply();
     });
     await tab.goto(`${ORIGIN}/uploads`);
-    const signIn = (who: string) => tab.evaluate((token: string) => { for (const key of ['deft-access-token', 'deft-refresh-token']) localStorage.setItem(key, token); }, who);
-    await signIn('priya');
+    await signIn(tab, 'priya');
     await tab.addScriptTag({ content: script });
     await tab.getByText('ready').waitFor();
 
@@ -243,7 +250,7 @@ createRoot(document.getElementById('root')).render(createElement(Harness));`);
       sent.length = 0;
       await tab.evaluate(() => (window as any).__send(['first.txt', 'second.txt']));
       for (const end = Date.now() + 5_000; sent.length < 1 && Date.now() < end;) await tab.waitForTimeout(20);
-      if (switched) await signIn('leo');
+      if (switched) await signIn(tab, 'leo');
       await answer();
       await tab.waitForFunction(() => (window as any).__done !== null);
       assert.deepEqual(sent, all);

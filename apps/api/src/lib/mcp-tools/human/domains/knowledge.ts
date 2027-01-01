@@ -7,6 +7,7 @@ import { emitKnowledgeChange } from '../../../knowledge-events.js';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
 import { visibleListedProjectSql } from '../../../project-visibility.js';
 import { orgWikiPageTakesRoomTextSql, visibleWikiPageCondition } from '../../../wiki-visibility.js';
+import { guardNewWikiPageSlug, insertWikiPageWithRetry } from '../../../wiki-page-slug.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../../../wiki-provenance.js';
 import { decisionState, wikiWeightSql } from '../../../wiki-low-confidence.js';
 import { writingOffer } from '../../../connected-writing.js';
@@ -681,18 +682,16 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
       });
     }
 
-    let slug = requestedSlug || slugify(title) || 'knowledge';
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const [conflict] = await db
-        .select({ id: wikiPages.id })
-        .from(wikiPages)
-        .where(and(eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.slug, slug)))
-        .limit(1);
-      if (!conflict) break;
-      slug = `${requestedSlug || slugify(title) || 'knowledge'}-${randomUUID().replace(/-/g, '').slice(0, 6)}`;
+    // An explicit reserved slug still updates a matching existing page above,
+    // but must not create a new page or silently retarget to a guarded address.
+    if (requestedSlug && guardNewWikiPageSlug(requestedSlug) !== requestedSlug) {
+      return errorResult(
+        `The slug "${requestedSlug}" is reserved for Knowledge. Choose an unused slug to create a new page.`,
+      );
     }
 
-    const [page] = await db.insert(wikiPages).values({
+    const baseSlug = requestedSlug || guardNewWikiPageSlug(slugify(title), 'knowledge');
+    const page = await insertWikiPageWithRetry(baseSlug, (slug) => db.insert(wikiPages).values({
       org_id: ctx.org_id,
       scope: scope as any,
       space_id: scope === 'space' ? spaceId : null,
@@ -709,7 +708,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
       confidence,
       metadata: nowMetadata,
       tags,
-    }).returning();
+    }).onConflictDoNothing({ target: [wikiPages.org_id, wikiPages.slug] }).returning());
 
     if (sourceMessage?.id && page?.id) {
       await db.insert(wikiCitations).values({

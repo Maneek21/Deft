@@ -48,7 +48,7 @@ const STATES = ['open_unseen', 'open_seen', 'acknowledged', 'snoozed', 'resolved
 const LANES = ['needs_you', 'updates'];
 
 /** One Hono app per viewer, as the API mounts the route. */
-async function get(userId: string, path = '/api/attention?limit=50') {
+async function requestPage(userId: string, path: string) {
   const { attentionRoutes } = await import('../src/routes/attention.js');
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -56,7 +56,11 @@ async function get(userId: string, path = '/api/attention?limit=50') {
     await next();
   });
   app.route('/api/attention', attentionRoutes);
-  const response = await app.request(path);
+  return app.request(path);
+}
+
+async function get(userId: string, path = '/api/attention?limit=50') {
+  const response = await requestPage(userId, path);
   const text = await response.text();
   assert.equal(response.status, 200, text);
   return JSON.parse(text) as {
@@ -116,7 +120,7 @@ async function afterStatement(match: RegExp, action: () => Promise<unknown>, run
 }
 
 let itemCounter = 0;
-async function item(userId: string, sourceType: string, sourceId: string, metadata: Record<string, unknown> = {}, options: { lane?: string; state?: string; at?: Date } = {}) {
+async function item(userId: string, sourceType: string, sourceId: string, metadata: Record<string, unknown> = {}, options: { lane?: string; state?: string; at?: Date | string } = {}) {
   const id = randomUUID();
   itemCounter += 1;
   const state = options.state ?? STATES[itemCounter % STATES.length]!;
@@ -335,5 +339,132 @@ test('an approval hydration drops (its action deleted, or its reviewer no longer
     assert.deepEqual({ ids: third.items.map((row) => row.id), next: third.next_cursor }, { ids: [older], next: null }, `${name}: the same again`);
     assert.equal(JSON.stringify([again, third]).includes(action), false, `${name}: never named`);
     assert.deepEqual(await stored(approval), before, `${name}: still not resolved, no event`);
+  }
+});
+
+const cursorValue = (data: unknown) => Buffer.from(JSON.stringify(data)).toString('base64url');
+const cursorData = (value: string) => JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+const pageItem = (reader: string, at: string, lane = 'needs_you') =>
+  item(reader, 'calendar', randomUUID(), {}, { state: 'open_unseen', lane, at });
+
+test('ordinary Inbox cursors keep their UTC position and millisecond format in either lane', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const reader = await newMember('Page reader');
+  const first = await pageItem(reader, '2026-06-15T10:00:00.500');
+  const middle = await pageItem(reader, '2026-06-15T09:00:00.500', 'updates');
+  const last = await pageItem(reader, '2026-06-15T08:00:00.500');
+  const previousTz = process.env.TZ;
+  try {
+    for (const zone of ['UTC', 'America/Los_Angeles']) {
+      process.env.TZ = zone;
+      for (const lane of ['', '&lane=needs_you']) {
+        const expected = lane ? [first, last] : [first, middle, last];
+        let cursor: string | null = null;
+        for (const id of expected) {
+          const page = await get(reader, `/api/attention?limit=1${lane}${cursor ? '&cursor=' + cursor : ''}`);
+          assert.deepEqual(page.items.map((row) => row.id), [id], zone + lane);
+          assert.equal('cursor_at' in page.items[0]!, false);
+          cursor = page.next_cursor;
+          if (id === first) assert.equal(cursor, cursorValue({ at: '2026-06-15T10:00:00.500Z', id }));
+          if (id !== last) assert.ok(cursor);
+        }
+        assert.equal(cursor, null);
+      }
+      const legacy = cursorValue({ at: '2026-06-15T03:00:00.500-07:00', id: first });
+      const next = await get(reader, `/api/attention?limit=1&cursor=${legacy}`);
+      assert.deepEqual(next.items.map((row) => row.id), [middle]);
+    }
+  } finally {
+    if (previousTz === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTz;
+  }
+});
+
+test('a microsecond cursor survives deletion or movement of its row', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  for (const lane of ['', '&lane=needs_you']) {
+    const reader = await newMember('Neighbor reader');
+    const anchor = await pageItem(reader, '2026-06-15T10:00:00.500900');
+    const neighbor = await pageItem(reader, '2026-06-15T10:00:00.500200');
+    const path = `/api/attention?limit=1${lane}`;
+    const page = await get(reader, path);
+    assert.deepEqual(page.items.map((row) => row.id), [anchor]);
+    assert.ok(page.next_cursor);
+    assert.deepEqual(cursorData(page.next_cursor), { at: '2026-06-15T10:00:00.500900Z', id: anchor });
+    if (lane) {
+      await q("UPDATE attention_items SET last_event_at='2026-06-15T12:00:00' WHERE org_id=$1 AND id=$2", [orgId, anchor]);
+    } else {
+      await q('DELETE FROM attention_items WHERE org_id=$1 AND id=$2', [orgId, anchor]);
+    }
+    for (const cursor of [page.next_cursor, cursorValue({ at: '2026-06-15T03:00:00.500900-07:00', id: anchor })]) {
+      const next = await get(reader, `${path}&cursor=${cursor}`);
+      assert.deepEqual(next.items.map((row) => row.id), [neighbor]);
+      assert.equal(next.next_cursor, null);
+    }
+  }
+});
+
+test('a visibility retry keeps the full timestamp of the previous page', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const reader = await newMember('Retry reader');
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), rooms.priv, reader]);
+  const anchor = await pageItem(reader, '2026-06-15T10:00:00.500900');
+  await item(reader, 'message', messageIn[rooms.priv]!, {}, {
+    lane: 'updates', state: 'open_unseen', at: '2026-06-15T10:00:00.500600',
+  });
+  const neighbor = await pageItem(reader, '2026-06-15T10:00:00.500200');
+  const start = await get(reader, '/api/attention?limit=1');
+  assert.deepEqual(start.items.map((row) => row.id), [anchor]);
+  assert.ok(start.next_cursor);
+  let retry!: Awaited<ReturnType<typeof get>>;
+  await afterStatement(/offset 0\)\s*"attention_items"/,
+    () => q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [rooms.priv, reader]),
+    async () => { retry = await get(reader, `/api/attention?limit=1&cursor=${start.next_cursor}`); });
+  assert.deepEqual(retry.items, []);
+  assert.ok(retry.next_cursor);
+  assert.deepEqual(cursorData(retry.next_cursor), { at: '2026-06-15T10:00:00.500900Z', id: anchor, retry: 1 });
+  const resumed = await get(reader, `/api/attention?limit=1&cursor=${retry.next_cursor}`);
+  assert.deepEqual(resumed.items.map((row) => row.id), [neighbor]);
+  assert.equal(resumed.next_cursor, null);
+});
+
+test('Inbox cursors accept valid year boundaries and reject invalid timestamps even on retry', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const reader = await newMember('Bounds reader');
+  const itemId = await pageItem(reader, '2026-06-15T10:00:00.000');
+  const rejectedCursors: Array<[string, unknown]> = [
+    ['extended negative year', { at: '-100000-01-01T00:00:00.000Z', id: 'row-1' }],
+    ['extended negative year retry', { at: '-100000-01-01T00:00:00.000Z', id: 'row-1', retry: 1 }],
+    ['year zero', { at: '0000-01-01T00:00:00.000Z', id: 'row-1' }],
+    ['year zero retry', { at: '0000-12-31T23:59:59.999Z', id: 'row-1', retry: 2 }],
+    ['year above 9999', { at: '+010000-01-01T00:00:00.000Z', id: 'row-1' }],
+    ['year above 9999 retry', { at: '+100000-01-01T00:00:00.000Z', id: 'row-1', retry: 1 }],
+    ['impossible calendar date', { at: '2026-02-30T00:00:00.500900Z', id: 'row-1' }],
+    ['invalid date with offset', { at: '2026-02-30T00:00:00.500900+02:00', id: 'row-1' }],
+    ['offset before year one', { at: '0001-01-01T00:00:00+02:00', id: 'row-1' }],
+    ['retry zero without position', { retry: 0 }],
+    ['position missing id', { at: '2026-06-15T10:00:00.000Z', retry: 1 }],
+  ];
+  for (const [label, payload] of rejectedCursors) {
+    const response = await requestPage(reader, `/api/attention?limit=1&cursor=${cursorValue(payload)}`);
+    assert.equal(response.status, 400, label);
+    const body = await response.json() as { error: string; code: string };
+    assert.equal(body.code, 'VALIDATION_ERROR', label);
+    assert.equal(typeof body.error, 'string', label);
+  }
+
+  const acceptedCursors: Array<[string, unknown, string[]]> = [
+    ['lower year boundary', { at: '0001-01-01T00:00:00.000Z', id: 'row-1' }, []],
+    ['lower year boundary retry', { at: '0001-01-01T00:00:00.000001Z', id: 'row-1', retry: 1 }, []],
+    ['upper year boundary', { at: '9999-12-31T23:59:59.999999Z', id: 'row-1' }, [itemId]],
+    ['upper year boundary retry', { at: '9999-12-31T23:59:59.999999Z', id: 'row-1', retry: 1 }, [itemId]],
+    ['retry-only cursor', { retry: 1 }, [itemId]],
+  ];
+  for (const [label, payload, expectedIds] of acceptedCursors) {
+    const response = await requestPage(reader, `/api/attention?limit=1&cursor=${cursorValue(payload)}`);
+    assert.equal(response.status, 200, label);
+    const body = await response.json() as { items: Array<{ id: string }>; next_cursor: string | null };
+    assert.deepEqual(body.items.map((item) => item.id), expectedIds, label);
+    assert.equal(body.next_cursor, null, label);
   }
 });

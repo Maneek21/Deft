@@ -1,5 +1,5 @@
 import { io, Socket } from 'socket.io-client';
-import { hasStoredSessionChanged, hasWebSessionChanged, isSameWebSession, refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError, readStoredRefreshToken } from './api';
+import { hasStoredSessionChanged, hasWebSessionChanged, isLeavingForLogin, isSameWebSession, onLeavingForLogin, refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError, readStoredRefreshToken } from './api';
 import { endBrowserPush } from './browser-push';
 import { reportPausedRefusal } from './paused-notice';
 import { noteRoomApprovalEventsDown, noteRoomApprovalEventsReady } from './room-approvals-read';
@@ -9,6 +9,7 @@ const WS_URL = process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3001';
 let socket: Socket | null = null;
 // Whose connection it is: a token of the session it was opened for.
 let socketToken: string | null = null;
+onLeavingForLogin(() => { socket?.disconnect(); });
 let connectionListeners: Array<(connected: boolean) => void> = [];
 // Set when the server refused realtime because the workspace is paused. A
 // paused server refuses every attempt, so retrying is only noise until the
@@ -39,7 +40,7 @@ export function prepareSocketForUse(existing: Socket, token: string): Socket {
   // `active` means Socket.IO is connected or will reconnect automatically.
   // An inactive socket (for example after a denied namespace connection) needs
   // an explicit connect, while calling connect during backoff would race it.
-  if (!existing.active && !refusedWhilePaused) existing.connect();
+  if (!existing.active && !refusedWhilePaused && !isLeavingForLogin()) existing.connect();
 
   return existing;
 }
@@ -62,9 +63,9 @@ export function stopIfPaused(target: Socket, message: string): boolean {
  * example because someone's access changed during the handshake): ask again.
  */
 export function reconnectAfterRefusal(target: Socket, message: string, wanted: () => boolean, delayMs = 2000): void {
-  if (target.active || message === 'Authentication required') return;
+  if (target.active || message === 'Authentication required' || isLeavingForLogin()) return;
   setTimeout(() => {
-    if (wanted() && !target.active) target.connect();
+    if (wanted() && !target.active && !isLeavingForLogin()) target.connect();
   }, delayMs);
 }
 
@@ -89,6 +90,7 @@ export function getSocket(token: string): Socket {
     reconnection: true,
     reconnectionDelay: 1000,
     reconnectionDelayMax: 10000,
+    autoConnect: !isLeavingForLogin(),
   });
   socket = createdSocket;
   socketToken = token;
@@ -114,7 +116,7 @@ export function getSocket(token: string): Socket {
     if (socket !== createdSocket) return;
     noteRoomApprovalEventsDown();
     notifyConnectionChange(false);
-    if (reason === 'io server disconnect') {
+    if (reason === 'io server disconnect' && !isLeavingForLogin()) {
       // Server forced disconnect — likely auth failure, don't auto-reconnect
       createdSocket.connect();
     }
@@ -142,7 +144,7 @@ export function getSocket(token: string): Socket {
           const delay = error instanceof SessionRefreshRateLimitedError ? Math.max(5000, error.retryAfterMs) : 5000;
           authRetry = setTimeout(() => {
             authRetry = null;
-            if (socket === createdSocket && !refusedWhilePaused) createdSocket.connect();
+            if (socket === createdSocket && !refusedWhilePaused && !isLeavingForLogin()) createdSocket.connect();
           }, delay);
         }
         return;

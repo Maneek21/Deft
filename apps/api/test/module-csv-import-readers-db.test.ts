@@ -67,6 +67,11 @@ before(async () => {
     collections: [table('pallets', 'Pallets', 'Pallet'), table('couriers', 'Couriers', 'Courier')],
   }, { source: 'sideloaded' });
   await updateModuleInstallation(actor, 'stockroom', { agent_access: 'write' });
+  await installModuleFromManifest(actor, {
+    schema_version: '1', id: `test.deft.ledger${run}`, slug: 'ledger', version: '1.0.0', name: 'Ledger',
+    collections: [table('pallets', 'Pallets', 'Pallet')],
+  }, { source: 'sideloaded' });
+  await updateModuleInstallation(actor, 'ledger', { agent_access: 'read' });
 });
 
 after(async () => {
@@ -90,15 +95,25 @@ const ORDINARY = 'An ordinary answer.';
 
 /** What Defty posts in the room for that message. */
 async function answer(author: string, room: string, content: string, csv = 'Name\nFirst\n'): Promise<string> {
+  return (await answerDetails(author, room, content, csv)).text;
+}
+
+async function answerDetails(author: string, room: string, content: string, csv = 'Name\nFirst\n'): Promise<{ text: string; ranQuery: boolean; addedActions: number }> {
+  const beforeActions = Number((await client.query('SELECT count(*)::int AS count FROM agent_actions WHERE org_id = $1', [org])).rows[0]?.count ?? 0);
   const messageId = await csvMessage(author, room, content, csv);
+  let ranQuery = false;
   await handleAgentReply({
     id: randomUUID(), name: 'agent-reply', attempts: 0, data: { orgId: org, spaceId: room, messageId, userId: author, content },
   } as any, {
     io: null, compileDraft: async () => null,
-    runQuery: async () => ({ text: ORDINARY, pendingActions: [], executedActions: [], citations: [], model: 'test', tokensIn: 1, tokensOut: 1, withheld: false }) as any,
+    runQuery: async () => {
+      ranQuery = true;
+      return { text: ORDINARY, pendingActions: [], executedActions: [], citations: [], model: 'test', tokensIn: 1, tokensOut: 1, withheld: false } as any;
+    },
   });
+  const afterActions = Number((await client.query('SELECT count(*)::int AS count FROM agent_actions WHERE org_id = $1', [org])).rows[0]?.count ?? 0);
   const { rows } = await client.query('SELECT content FROM messages WHERE org_id = $1 AND space_id = $2 AND user_id = $3 ORDER BY created_at DESC, id DESC LIMIT 1', [org, room, defty]);
-  return String(rows[0]?.content);
+  return { text: String(rows[0]?.content), ranQuery, addedActions: afterActions - beforeActions };
 }
 
 const EITHER = '@Defty import this CSV into Stockroom';
@@ -187,5 +202,129 @@ test('who reads an answer changes its words, not what is prepared', { skip }, as
   for (const audience of others) {
     const draft = await compileMessageModuleCsvImport({ orgId: org, userId: member, messageId, promptContent: EITHER, audience });
     assert.match(draft?.clarification ?? '', /Name the app and its collection/);
+  }
+});
+
+const LEDGER_PALLETS = '@Defty import this CSV into the pallets of Ledger';
+const AMBIGUOUS_PALLETS = '@Defty import this CSV into Pallets';
+
+test('a read-only app is refused without retargeting a writable collection, while writable imports still work', { skip }, async () => {
+  // Both member and owner go through the live agent write policy on the named read-only app.
+  for (const person of [member, owner]) {
+    const messageId = await csvMessage(person, rooms.members, LEDGER_PALLETS, 'Name\nFirst\n');
+    const draft = await compileMessageModuleCsvImport({ orgId: org, userId: person, messageId, promptContent: LEDGER_PALLETS });
+    assert.ok(draft);
+    assert.deepEqual(draft.actions, []);
+    assert.equal(draft.summary, undefined);
+    assert.match(draft.clarification ?? '', /Agent write access is not turned on for this app/);
+  }
+  const invalidCsvMessageId = await csvMessage(member, rooms.direct, LEDGER_PALLETS, 'Shelf\nA1\n');
+  const invalidDraft = await compileMessageModuleCsvImport({ orgId: org, userId: member, messageId: invalidCsvMessageId, promptContent: LEDGER_PALLETS });
+  assert.deepEqual(invalidDraft?.actions, []);
+  assert.match(invalidDraft?.clarification ?? '', /Agent write access is not turned on for this app/);
+  assert.doesNotMatch(invalidDraft?.clarification ?? '', /Shelf|Pallets/);
+
+  // Naming only the overlapping collection stays ambiguous instead of skipping the read-only app.
+  const ambiguousMessageId = await csvMessage(member, rooms.direct, AMBIGUOUS_PALLETS, 'Name\nFirst\n');
+  const ambiguousDraft = await compileMessageModuleCsvImport({ orgId: org, userId: member, messageId: ambiguousMessageId, promptContent: AMBIGUOUS_PALLETS });
+  assert.deepEqual(ambiguousDraft?.actions, []);
+  assert.match(ambiguousDraft?.clarification ?? '', /Choose one:/);
+  assert.match(ambiguousDraft?.clarification ?? '', /Ledger \/ Pallets/);
+  assert.match(ambiguousDraft?.clarification ?? '', /Stockroom \/ Pallets/);
+
+  // Full reply path refuses without falling back to general reasoning or queuing an action.
+  for (const room of [rooms.direct, rooms.members]) {
+    const refused = await answerDetails(member, room, LEDGER_PALLETS);
+    assert.equal(refused.ranQuery, false, room);
+    assert.equal(refused.addedActions, 0, room);
+    assert.match(refused.text, /Agent write access is not turned on for this app/, room);
+  }
+
+  // Positive control: the overlapping writable app still compiles and queues its import.
+  const writableMessageId = await csvMessage(member, rooms.direct, PALLETS, 'Name\nFirst\n');
+  const writableDraft = await compileMessageModuleCsvImport({ orgId: org, userId: member, messageId: writableMessageId, promptContent: PALLETS });
+  assert.equal(writableDraft?.actions.length, 1);
+  assert.equal(writableDraft?.actions[0]?.action, 'module_record_bulk_create');
+  assert.equal(writableDraft?.actions[0]?.params.module_id, `test.deft.stockroom${run}`);
+  assert.equal(writableDraft?.actions[0]?.params.collection_key, 'pallets');
+  assert.match(writableDraft?.summary ?? '', /an import of 1 Pallets record from list\.csv/);
+  const writableReply = await answerDetails(member, rooms.direct, PALLETS);
+  assert.equal(writableReply.ranQuery, false);
+  assert.equal(writableReply.addedActions, 1);
+  assert.match(writableReply.text, /an import of 1 Pallets record from list\.csv/);
+});
+
+test('mixed rooms get a generic refusal for a read-only app, and guests or former members still get no import', { skip }, async () => {
+  const mixedReply = await answerDetails(member, rooms.withGuest, LEDGER_PALLETS);
+  assert.equal(mixedReply.ranQuery, false);
+  assert.equal(mixedReply.addedActions, 0);
+  assert.match(mixedReply.text, /Ask me in a direct message and I can say why\./);
+  assert.doesNotMatch(mixedReply.text, /Ledger|Stockroom|Pallet|Courier|Agent write access/i);
+
+  const mixedAmbiguous = await answerDetails(member, rooms.withGuest, AMBIGUOUS_PALLETS);
+  assert.equal(mixedAmbiguous.ranQuery, false);
+  assert.equal(mixedAmbiguous.addedActions, 0);
+  assert.match(mixedAmbiguous.text, /The import target is ambiguous\. Name the app and its collection/);
+  assert.doesNotMatch(mixedAmbiguous.text, /Ledger|Stockroom|Pallet|Courier/i);
+
+  const read = (readerIds: string[], narrowReaderIds: string[]): DeftyAudience => ({
+    orgId: org, conversationId: rooms.withGuest, askerId: member, shared: true, readerIds, narrowReaderIds, agentProjectScopes: [],
+  });
+  const messageId = await csvMessage(member, rooms.withGuest, LEDGER_PALLETS, 'Name\nFirst\n');
+  for (const audience of [read([guest, member], [guest]), read([defty, member], [defty]), read([], [])]) {
+    const draft = await compileMessageModuleCsvImport({ orgId: org, userId: member, messageId, promptContent: LEDGER_PALLETS, audience });
+    assert.deepEqual(draft?.actions, []);
+    assert.match(draft?.clarification ?? '', /Ask me in a direct message and I can say why\./);
+    assert.doesNotMatch(draft?.clarification ?? '', /Ledger|Stockroom|Pallet|Courier|Agent write access/i);
+  }
+
+  // Individual visibility checks stay intact for guests and inactive members.
+  assert.equal((await answer(guest, rooms.withGuest, LEDGER_PALLETS)).trim(), ORDINARY);
+  for (const person of [guest, former]) {
+    const deniedMessageId = await csvMessage(person, rooms.withGuest, LEDGER_PALLETS, 'Name\nFirst\n');
+    assert.equal(await compileMessageModuleCsvImport({ orgId: org, userId: person, messageId: deniedMessageId, promptContent: LEDGER_PALLETS }), null);
+  }
+});
+
+test('an import waits for a pending change to the selected app and uses its new permission', { skip, timeout: 20_000 }, async () => {
+  const messageId = await csvMessage(member, rooms.direct, PALLETS, 'Name\nFirst\n');
+  const holder = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000, statement_timeout: 5000 });
+  await holder.connect();
+  let changed = false;
+  try {
+    await holder.query('BEGIN');
+    const update = await holder.query(
+      `UPDATE module_installations SET agent_access = 'read'
+       WHERE org_id = $1 AND slug = 'stockroom' AND agent_access = 'write'
+       RETURNING pg_backend_pid() AS pid`, [org],
+    );
+    assert.equal(update.rowCount, 1);
+    // Readers can still see the previous version. The write check waits for this change.
+    let finished = false;
+    const pending = compileMessageModuleCsvImport({ orgId: org, userId: member, messageId, promptContent: PALLETS });
+    void pending.then(() => { finished = true; }, () => { finished = true; });
+    const deadline = Date.now() + 8000;
+    let blocked = false;
+    while (!finished && Date.now() < deadline) {
+      const waiting = await client.query(
+        'SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)) LIMIT 1',
+        [update.rows[0].pid],
+      );
+      if (waiting.rowCount) { blocked = true; break; }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await holder.query('COMMIT');
+    changed = true;
+    const draft = await pending;
+    assert.deepEqual(draft?.actions, []);
+    assert.match(draft?.clarification ?? '', /Agent write access is not turned on for this app/);
+    assert.ok(blocked, 'the import checked the selected app while its setting was changing');
+  } finally {
+    if (!changed) await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    if (changed) {
+      const actor = humanModuleActor({ orgId: org, userId: owner, role: 'owner' });
+      await updateModuleInstallation(actor, 'stockroom', { agent_access: 'write' });
+    }
   }
 });

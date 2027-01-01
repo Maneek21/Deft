@@ -1,7 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import type SimplePeer from 'simple-peer';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 /**
  * Tracks audio levels for local + remote streams.
@@ -10,19 +9,68 @@ import type SimplePeer from 'simple-peer';
 export function useAudioLevels(
   localStream: MediaStream | null,
   localUserId: string | null,
-  peers: Map<string, SimplePeer.Instance>,
+  remoteStreams: Map<string, MediaStream>,
 ) {
   const [speakingMap, setSpeakingMap] = useState<Map<string, boolean>>(new Map());
+  const publishedRef = useRef<Map<string, boolean>>(new Map());
   const ctxRef = useRef<AudioContext | null>(null);
-  const analysersRef = useRef<Map<string, { analyser: AnalyserNode; source: MediaStreamAudioSourceNode }>>(new Map());
+  const analysersRef = useRef<Map<string, { analyser: AnalyserNode; source: MediaStreamAudioSourceNode; stream: MediaStream }>>(new Map());
   const frameRef = useRef<number>(0);
   const frameCountRef = useRef(0);
   const consecutiveRef = useRef<Map<string, number>>(new Map());
 
-  useEffect(() => {
-    // Only create AudioContext when we have streams
-    if (!localStream && peers.size === 0) return;
+  const teardown = useCallback(() => {
+    for (const { source } of analysersRef.current.values()) {
+      try { source.disconnect(); } catch {}
+    }
+    analysersRef.current.clear();
+    consecutiveRef.current.clear();
+    const ctx = ctxRef.current;
+    ctxRef.current = null;
+    if (ctx && ctx.state !== 'closed') {
+      ctx.close().catch(() => {});
+    }
+  }, []);
 
+  useEffect(() => {
+    const active = new Map<string, MediaStream>();
+    if (localStream && localUserId) {
+      active.set(localUserId, localStream);
+    }
+    for (const [userId, stream] of remoteStreams) {
+      if (!active.has(userId)) active.set(userId, stream);
+    }
+
+    // No streams left: drop analysers, close AudioContext, and clear any speaking flags.
+    if (active.size === 0) {
+      teardown();
+      if (publishedRef.current.size > 0) {
+        const empty = new Map<string, boolean>();
+        publishedRef.current = empty;
+        setSpeakingMap(empty);
+      }
+      return;
+    }
+
+    // Disconnect and forget entries whose person left or whose stream was replaced.
+    let dropped = false;
+    const pruned = new Map(publishedRef.current);
+    for (const [userId, entry] of analysersRef.current) {
+      if (active.get(userId) !== entry.stream) {
+        try { entry.source.disconnect(); } catch {}
+        analysersRef.current.delete(userId);
+        consecutiveRef.current.delete(userId);
+        if (pruned.delete(userId)) dropped = true;
+      }
+    }
+    if (dropped) {
+      publishedRef.current = pruned;
+      setSpeakingMap(pruned);
+    }
+
+    if (ctxRef.current?.state === 'closed') {
+      teardown();
+    }
     if (!ctxRef.current) {
       try {
         ctxRef.current = new AudioContext();
@@ -32,30 +80,17 @@ export function useAudioLevels(
     }
     const ctx = ctxRef.current;
 
-    // Setup analysers for each stream
-    const setupAnalyser = (userId: string, stream: MediaStream) => {
-      if (analysersRef.current.has(userId)) return;
+    // Attach analysers for streams that do not have one yet.
+    for (const [userId, stream] of active) {
+      if (analysersRef.current.has(userId)) continue;
       try {
         const source = ctx.createMediaStreamSource(stream);
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 256;
         source.connect(analyser);
         // Don't connect to destination (we don't want to hear ourselves)
-        analysersRef.current.set(userId, { analyser, source });
+        analysersRef.current.set(userId, { analyser, source, stream });
       } catch {}
-    };
-
-    // Local stream
-    if (localStream && localUserId) {
-      setupAnalyser(localUserId, localStream);
-    }
-
-    // Remote streams from peers
-    for (const [userId, peer] of peers) {
-      const audioEl = (peer as any)._audioEl as HTMLAudioElement | undefined;
-      if (audioEl?.srcObject instanceof MediaStream) {
-        setupAnalyser(userId, audioEl.srcObject);
-      }
     }
 
     // Animation loop (throttled to ~15fps)
@@ -69,7 +104,7 @@ export function useAudioLevels(
       // Only process every 4th frame (~15fps at 60fps)
       if (frameCountRef.current % 4 === 0) {
         let changed = false;
-        const newMap = new Map(speakingMap);
+        const newMap = new Map(publishedRef.current);
 
         for (const [userId, { analyser }] of analysersRef.current) {
           analyser.getByteTimeDomainData(dataArray);
@@ -101,6 +136,7 @@ export function useAudioLevels(
         }
 
         if (changed) {
+          publishedRef.current = newMap;
           setSpeakingMap(newMap);
         }
       }
@@ -114,20 +150,15 @@ export function useAudioLevels(
       running = false;
       cancelAnimationFrame(frameRef.current);
     };
-  }, [localStream, localUserId, peers.size]);
+  }, [localStream, localUserId, remoteStreams, teardown]);
 
   // Cleanup on unmount
   useEffect(() => {
     return () => {
-      for (const { source } of analysersRef.current.values()) {
-        try { source.disconnect(); } catch {}
-      }
-      analysersRef.current.clear();
-      if (ctxRef.current?.state !== 'closed') {
-        ctxRef.current?.close().catch(() => {});
-      }
+      teardown();
+      publishedRef.current = new Map();
     };
-  }, []);
+  }, [teardown]);
 
   return speakingMap;
 }

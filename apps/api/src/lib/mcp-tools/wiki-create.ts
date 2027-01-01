@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { emitKnowledgeChange } from '../knowledge-events.js';
 import { knowledgeTextBy } from '../defty-pictures.js';
@@ -33,6 +34,11 @@ import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { toPlainText } from '../plain-text.js';
 import { visibleWikiPageCondition } from '../wiki-visibility.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
+import {
+  guardNewWikiPageSlug,
+  insertWikiPageWithRetry,
+  newWikiPageBaseSlug,
+} from '../wiki-page-slug.js';
 import {
   readFrozenTarget,
   revisionDigest,
@@ -195,25 +201,19 @@ export async function citedWikiSourceRefusal(
   }));
 }
 
-function slugify(title: string): string {
-  return title
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 80);
+function createBaseSlug(title: string): string {
+  return newWikiPageBaseSlug(title, `knowledge-${randomBytes(6).toString('hex')}`);
 }
 
 async function uniqueSlug(orgId: string, title: string, executor: Executor = db): Promise<string> {
-  const base = slugify(title) || `knowledge-${Date.now().toString(36)}`;
+  const base = createBaseSlug(title);
   const [existing] = await executor
     .select({ id: wikiPages.id })
     .from(wikiPages)
     .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, base)))
     .limit(1);
   if (!existing) return base;
-  return `${base}-${Date.now().toString(36)}`;
+  return `${base}-${randomBytes(6).toString('hex')}`;
 }
 
 async function insertAutoExecActionRow(
@@ -298,7 +298,9 @@ export async function executeWikiCreate(
         .where(and(eq(agentActions.id, opts.actionId), eq(agentActions.org_id, ctx.org_id)))
         .limit(1);
       const target = row?.action === 'wiki_create' ? readFrozenTarget(row.before_state) : null;
-      if (!target || target.mode !== 'create' || !target.slug) return refusalResult('WIKI_PROPOSAL_UNVERIFIABLE');
+      if (!target || target.mode !== 'create' || !target.slug || guardNewWikiPageSlug(target.slug) !== target.slug) {
+        return refusalResult('WIKI_PROPOSAL_UNVERIFIABLE');
+      }
       frozenSlug = target.slug;
     }
 
@@ -369,8 +371,8 @@ export async function executeWikiCreate(
         capture_reason: args.capture_reason ?? null,
       };
 
-      // A slug held by any page in this org, deleted ones included, creates nothing.
-      const [insertedPage] = await tx
+      // A frozen create writes only its recorded slug; a direct create retries slug conflicts.
+      const insertPage = (slug: string) => tx
         .insert(wikiPages)
         .values({
           org_id: ctx.org_id,
@@ -384,7 +386,7 @@ export async function executeWikiCreate(
           agent_employee_id: ctx.employee_id,
           type: wikiType,
           title,
-          slug: frozenSlug ?? await uniqueSlug(ctx.org_id, title, tx),
+          slug,
           summary: args.summary?.trim() || toPlainText(content).slice(0, 240),
           content,
           metadata,
@@ -394,7 +396,14 @@ export async function executeWikiCreate(
         .onConflictDoNothing({ target: [wikiPages.org_id, wikiPages.slug] })
         .returning();
 
-      if (!insertedPage) refuseWith('WIKI_PAGE_NOT_CREATED');
+      let insertedPage: WikiPageRow;
+      if (frozenSlug) {
+        const [created] = await insertPage(frozenSlug);
+        if (!created) refuseWith('WIKI_PAGE_NOT_CREATED');
+        insertedPage = created;
+      } else {
+        insertedPage = await insertWikiPageWithRetry(createBaseSlug(title), insertPage);
+      }
 
       if (args.source_message_id) {
         await tx.insert(wikiCitations).values({

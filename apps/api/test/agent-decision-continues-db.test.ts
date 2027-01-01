@@ -348,6 +348,33 @@ test('the answer to a task goes to the task, and to a document comment under tha
   assert.deepEqual((await decisions()).map((row) => row.status), ['completed', 'completed', 'completed']);
 });
 
+test('a decision on a document comment still arrives when document reading is turned off', options, async () => {
+  const { documentId, commentId } = await ws.commentedDocument(maya, [maya, agent.userId]);
+  const desk = openWindow(async () => NOTHING_LEFT);
+  await desk.open();
+  const { event } = await publishAgentChannelEvent({
+    orgId: ws.orgId, employeeId: agent.id, kind: 'document.commented', sourceKind: 'document_comment', sourceId: commentId, actorUserId: maya,
+    payload: { document_id: documentId, comment_id: commentId, text: 'shorter please' }, idempotencyKey: `test:${randomUUID()}`,
+  });
+  await settle(event!.id);
+  await decide(await proposal(event!.id), 'approve');
+  const limited = randomUUID();
+  await ws.run(sql`INSERT INTO mcp_tokens(id, org_id, agent_employee_id, principal_kind, name, token_hash, token_prefix, scopes, created_by)
+    VALUES (${limited}, ${ws.orgId}, ${agent.id}, 'agent', 'Test', ${limited}, 'limited', '{}'::text[], ${maya})`);
+  try {
+    await desk.work();
+    assert.equal(desk.runs.length, 1);
+    const prompt = desk.runs[0]!.prompt;
+    assert.ok(prompt.includes(commentId));
+    assert.ok(prompt.includes(documentId));
+    assert.match(prompt, /Maya: shorter please/);
+    assert.doesNotMatch(prompt, /Name ideas/);
+    assert.match(prompt, /no access to documents/i);
+  } finally {
+    await ws.run(sql`DELETE FROM mcp_tokens WHERE org_id = ${ws.orgId} AND id = ${limited}`);
+  }
+});
+
 test('the step after a decision on a document comment reaches what the request reached', options, async () => {
   const { documentId, commentId } = await ws.commentedDocument(maya, [maya, agent.userId]);
   const answers: Array<{ isError: boolean; text: string }> = [];

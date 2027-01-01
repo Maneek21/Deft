@@ -1,5 +1,5 @@
 import { canonicalDeftyEmployeeCondition } from '../defty-identity.js';
-import { nativeMentionAgentSourceContext } from '../native-mention-agent-reads.js';
+import { nativeMentionAgentSourceContext, rightsOfKey } from '../native-mention-agent-reads.js';
 import { NATIVE_MENTION_ATTENTION_GUIDANCE } from '../native-mention-agent-contract.js';
 import { and, eq, or } from 'drizzle-orm';
 import { z } from 'zod';
@@ -19,6 +19,7 @@ export async function boundMentionAttention(ctx: ToolContext) {
   ));
   if (!employee) return [];
   const context = { orgId: ctx.org_id, userId: employee.user_id, employeeId: ctx.employee_id };
+  const rights = rightsOfKey(ctx);
   const items = await listNativeMentionAttention(context);
   const result = [];
   for (const item of items) {
@@ -28,10 +29,10 @@ export async function boundMentionAttention(ctx: ToolContext) {
     const scope = source.data.kind === 'message' ? 'read:messages' :
       source.data.kind === 'task' || source.data.kind === 'task_comment' ? 'read:tasks' :
         source.data.kind === 'wiki_page' ? 'read:wiki' : 'read:workspace';
-    if (ctx.token_id && !ctx.scopes?.includes(scope)) continue;
+    if (!rights.includes(scope)) continue;
     const current = await loadNativeSource(context, source.data);
     if (current) result.push({ ...item, source: source.data, current_source: {
-      label: current.label, ...await nativeMentionAgentSourceContext(context, current.content, ctx.token_id ? ctx.scopes : undefined),
+      label: current.label, ...await nativeMentionAgentSourceContext(context, current.content, rights),
     } });
   }
   return result;
