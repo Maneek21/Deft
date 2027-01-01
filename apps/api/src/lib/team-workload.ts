@@ -9,6 +9,7 @@ import { and, asc, eq, ne, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { orgMembers, projects, taskActivity, tasks, users } from '@deft/db/schema';
 import { isManager } from '../middleware/privacy-guard.js';
+import { awaitsInvitationSql } from './account-sign-in.js';
 import { db } from './db.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
 import { listedTaskSql, taskPeopleSql } from './my-tasks.js';
@@ -95,19 +96,25 @@ function teamPersonSql(orgId: string): SQL {
   )!;
 }
 
-/** Everyone on `managerId`'s Team card: not themselves. By name; the id separates equal names. */
-export async function teamPeople(orgId: string, managerId: string): Promise<Array<{ userId: string; name: string }>> {
-  return db.select({ userId: orgMembers.user_id, name: users.name })
+/** Pulse keeps its full roster. Only workload lists pass their visible task counts. */
+export async function teamPeople(orgId: string, managerId: string, workload?: ReadonlyMap<string, PersonWorkload>) {
+  const people = await db.select({
+    userId: orgMembers.user_id, name: users.name,
+    pending: workload ? sql<boolean>`${users.kind} = 'human' AND ${awaitsInvitationSql()}` : sql<boolean>`false`,
+  })
     .from(orgMembers)
     .innerJoin(users, eq(orgMembers.user_id, users.id))
     .where(and(teamPersonSql(orgId), ne(orgMembers.user_id, managerId)))
     .orderBy(asc(users.name), asc(orgMembers.user_id));
+  return people.filter(({ userId, pending }) => !pending || workload?.get(userId)?.open)
+    .map(({ userId, name }) => ({ userId, name }));
 }
 
 /** The Team card: the people with the most overdue tasks first. Only tasks `managerId` may see count. */
 export async function teamCard(orgId: string, managerId: string) {
   const days = await workloadDays(orgId);
-  const [people, workload] = [await teamPeople(orgId, managerId), await workloadByPerson(orgId, { readable: [visibleTaskCondition(managerId, orgId)], days })];
+  const workload = await workloadByPerson(orgId, { readable: [visibleTaskCondition(managerId, orgId)], days });
+  const people = await teamPeople(orgId, managerId, workload);
   return {
     ...days,
     people: people.map(({ userId, name }) => {

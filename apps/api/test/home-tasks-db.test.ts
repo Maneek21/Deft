@@ -6,9 +6,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
+import { and, eq, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { tasks } from '@deft/db/schema';
 import { Hono } from 'hono';
 import pg from 'pg';
 
+const { assignedToUserSql } = await import('../src/lib/my-tasks.js');
+const { visibleTaskSql } = await import('../src/lib/task-visibility.js');
 const { closeDb } = await import('../src/lib/db.js');
 const { calendarDayInZone } = await import('../src/lib/task-dates.js');
 const { dashboardRoutes } = await import('../src/routes/dashboard.js');
@@ -174,5 +179,65 @@ test('a finished or cancelled task is overdue in no group and no query, but for 
     await c.query('DELETE FROM tasks WHERE assignee_id=$1', [assignee]);
     await c.query('DELETE FROM org_members WHERE user_id=$1', [assignee]);
     await c.query('DELETE FROM users WHERE id=$1', [assignee]);
+  }
+});
+
+test('Home counts each visible project assignment once, including a second assignee', async () => {
+  const stats = async () => (await read('/dashboard?tz=UTC')).projects.find((p: { id: string }) => p.id === project);
+  const before = await stats();
+  await task();
+  await share(await task({ assignee: other }));
+  await share(await task()); // Both primary and additional.
+  const hidden = await task({ assignee: other });
+  await c.query(`UPDATE tasks SET metadata = '{"visibility":"restricted"}' WHERE id = $1`, [hidden]);
+  const after = await stats();
+  assert.equal(after.total_tasks, before.total_tasks + 3);
+  assert.equal(after.my_tasks, before.my_tasks + 3);
+  assert.equal(after.done_tasks, before.done_tasks);
+});
+
+test('Home project counts on 3,000 tasks with 1,000 shared assignments', async (t) => {
+  const id = randomUUID();
+  await c.query("INSERT INTO projects(id,org_id,name,prefix) VALUES($1,$2,'Counts','CNT')", [id, org]);
+  await c.query(`INSERT INTO tasks(id, org_id, project_id, number, title, status, assignee_id, created_by)
+    SELECT gen_random_uuid()::text, $1, $2, n, 'Count ' || n, 'done',
+      CASE WHEN n % 3 = 1 THEN $3::text ELSE $4::text END, $4
+    FROM generate_series(1, 3000) AS series(n)`, [org, id, me, other]);
+  await c.query(`INSERT INTO task_assignees(id, task_id, user_id)
+    SELECT gen_random_uuid()::text, id, $1 FROM tasks WHERE project_id = $2 AND number % 3 = 2`, [me, id]);
+  const row = (await read('/dashboard?tz=UTC')).projects.find((p: { id: string }) => p.id === id);
+  assert.deepEqual([row.total_tasks, row.done_tasks, row.my_tasks], [3000, 3000, 2000]);
+
+  // Same grouped statement and visibility as Home. Change only the assignment predicate.
+  await c.query('SET jit = off');
+  const session = drizzle(c);
+  const count = (shared: boolean) => session.select({
+    project_id: tasks.project_id,
+    total: sql<number>`count(*)::int`,
+    done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
+    mine: sql<number>`(count(*) filter (where ${shared ? assignedToUserSql(me) : eq(tasks.assignee_id, me)}))::int`,
+  }).from(tasks).where(and(
+    sql`${tasks.project_id} = any(${sql.param([id])}::text[])`,
+    eq(tasks.org_id, org), eq(tasks.is_deleted, false), visibleTaskSql(me, undefined, org),
+  )).groupBy(tasks.project_id);
+  await count(false);
+  await count(true);
+  const spy = t.mock.method(c, 'query');
+  const samples = { primary: [] as number[], shared: [] as number[] };
+  for (let i = 0; i < 20; i++) {
+    for (const shared of i % 2 ? [true, false] : [false, true]) {
+      const calls = spy.mock.callCount();
+      const start = performance.now();
+      const rows = await count(shared);
+      samples[shared ? 'shared' : 'primary'].push(performance.now() - start);
+      assert.equal(spy.mock.callCount() - calls, 1);
+      assert.deepEqual(rows, [{ project_id: id, total: 3000, done: 3000, mine: shared ? 2000 : 1000 }]);
+    }
+  }
+  spy.mock.restore();
+  for (const [label, times] of Object.entries(samples)) {
+    times.sort((a, b) => a - b);
+    const median = (times[9]! + times[10]!) / 2;
+    t.diagnostic(`Home 3000 tasks, ${label}: 20 statements, median ${median.toFixed(2)} ms, p95 ${times[18]!.toFixed(2)} ms`);
   }
 });

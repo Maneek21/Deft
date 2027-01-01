@@ -177,6 +177,58 @@ test('POST /oneone-prep validates JSON and report_id while keeping manager and m
   });
 });
 
+test('saved preps follow current membership, including a role change during the write', { timeout: 30_000 }, async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const prep = await seedPrep(ids.admin, { manager_notes: 'Keep these notes' });
+  const list = (workspace = orgId) => call(ids.admin, 'GET', '/oneone-preps', undefined, workspace);
+  const update = (id = prep, workspace = orgId) =>
+    call(ids.admin, 'PATCH', '/oneone-preps/' + id, { json: { notes: 'New notes' } }, workspace);
+  const original = await list();
+  assert.equal(original.status, 200);
+  assert.deepEqual(original.json.preps.map((row: { id: string }) => row.id), [prep]);
+  const unknown = await update(randomUUID());
+  assert.equal(unknown.status, 404);
+  const role = (value: string, active = true) =>
+    q('UPDATE org_members SET role = $3, is_active = $4 WHERE org_id = $1 AND user_id = $2', [orgId, ids.admin, value, active]);
+  const holder = new pg.Client({ connectionString: url, statement_timeout: 10_000 });
+  await holder.connect();
+  let pending: ReturnType<typeof update> | undefined;
+  try {
+    // The request still says admin. A different workspace's admin role cannot authorize this prep.
+    await q("INSERT INTO org_members(id, org_id, user_id, role) VALUES ($1, $2, $3, 'admin')", [randomUUID(), otherOrgId, ids.admin]);
+    assert.deepEqual((await list(otherOrgId)).json, { preps: [] });
+    assert.deepEqual(await update(prep, otherOrgId), unknown);
+    for (const [value, active] of [['member', true], ['guest', true], ['admin', false]] as const) {
+      await role(value, active);
+      const hidden = await list();
+      assert.equal(hidden.status, 200);
+      assert.deepEqual(hidden.json, { preps: [] });
+      assert.deepEqual(await update(), unknown);
+    }
+    await role('admin');
+    assert.deepEqual((await list()).json, original.json);
+
+    // The initial read sees the committed admin role. Commit the demotion once the write waits.
+    const { rows: [{ pid }] } = await holder.query('SELECT pg_backend_pid() AS pid');
+    await holder.query('BEGIN');
+    await holder.query("UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, ids.admin]);
+    let finished = false;
+    pending = update().finally(() => { finished = true; });
+    assert.ok(await waitForBlocked(pid, 1, () => finished), 'write should wait for the pending role change');
+    await holder.query('COMMIT');
+    assert.deepEqual(await pending, unknown);
+    await role('admin');
+    assert.deepEqual((await list()).json, original.json, 'all stored fields survived demotion unchanged');
+    assert.equal((await update()).status, 200);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await pending;
+    await role('admin');
+    await q('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [otherOrgId, ids.admin]);
+  }
+});
+
 test('PATCH /oneone-preps/:id validates input without a status enum or length cap and preserves clearing notes', async (t) => {
   if (unavailable) return t.skip(unavailable);
 
