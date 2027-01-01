@@ -1501,14 +1501,18 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                 <div className="flex flex-wrap gap-1.5 mt-1.5">
                   {(msg.reactions ?? []).map((reaction) => {
                     const userReacted = user ? reaction.users.includes(user.id) : false;
+                    const isPending = pendingEmojisForMessage(pendingReactions, msg.id).has(reaction.emoji);
                     return (
                       <button
                         key={reaction.emoji}
-                        onClick={() => { void toggleReaction(msg.id, reaction.emoji); }}
-                        disabled={pendingEmojisForMessage(pendingReactions, msg.id).has(reaction.emoji)}
+                        onClick={() => {
+                          if (isPending) return;
+                          void toggleReaction(msg.id, reaction.emoji);
+                        }}
+                        aria-disabled={isPending || undefined}
                         type="button"
                         aria-pressed={userReacted}
-                        className="deft-chip justify-center"
+                        className={`deft-chip justify-center${isPending ? ' opacity-60 cursor-default' : ''}`}
                       >
                         {parseCustomEmojiToken(reaction.emoji) ? (
                           <CustomEmojiReaction

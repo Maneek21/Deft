@@ -268,7 +268,7 @@ async function resolveNextReaction(page: Page, reply: unknown = { body: { succes
   }, reply);
 }
 
-test('desktop 1440x900: quick-reaction buttons sit after Create task and before More, preserve keyboard order and Tab stop, disable in flight, and show existing error sentence on failure', async () => {
+test('desktop 1440x900: quick-reaction buttons sit immediately after React and before Reply, preserve keyboard order and Tab stop, mark pending in flight, and show existing error sentence on failure', async () => {
   const { page, errors, close } = await open({ width: 1440, height: 900 });
   try {
     const row = page.locator('[data-message-id="m1"]');
@@ -282,13 +282,13 @@ test('desktop 1440x900: quick-reaction buttons sit after Create task and before 
     });
     assert.deepEqual(labels, [
       'React',
+      'React with 👍',
+      'React with ❤️',
+      'React with 🎉',
       'Reply',
       'Pin',
       'Save for later',
       'Create task',
-      'React with 👍',
-      'React with ❤️',
-      'React with 🎉',
       'More message actions',
     ]);
 
@@ -303,20 +303,20 @@ test('desktop 1440x900: quick-reaction buttons sit after Create task and before 
       assert.equal(await btn.getAttribute('tabindex'), '-1');
     }
 
-    // Single Tab stop on More message actions, ArrowRight starts at React -> Reply, ArrowLeft reaches 🎉 -> ❤️ -> 👍 -> Create task.
+    // Single Tab stop on More message actions, ArrowRight walks React -> 👍 -> ❤️ -> 🎉 -> Reply, ArrowLeft reaches Create task.
     await row.getByRole('button', { name: 'More message actions' }).focus();
     await page.keyboard.press('ArrowRight');
     assert.equal(await focusedLabel(page), 'React');
     await page.keyboard.press('ArrowRight');
+    assert.equal(await focusedLabel(page), 'React with 👍');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await focusedLabel(page), 'React with ❤️');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await focusedLabel(page), 'React with 🎉');
+    await page.keyboard.press('ArrowRight');
     assert.equal(await focusedLabel(page), 'Reply');
     await page.keyboard.press('End');
     assert.equal(await focusedLabel(page), 'More message actions');
-    await page.keyboard.press('ArrowLeft');
-    assert.equal(await focusedLabel(page), 'React with 🎉');
-    await page.keyboard.press('ArrowLeft');
-    assert.equal(await focusedLabel(page), 'React with ❤️');
-    await page.keyboard.press('ArrowLeft');
-    assert.equal(await focusedLabel(page), 'React with 👍');
     await page.keyboard.press('ArrowLeft');
     assert.equal(await focusedLabel(page), 'Create task');
 
@@ -344,7 +344,7 @@ test('desktop 1440x900: quick-reaction buttons sit after Create task and before 
     await page.keyboard.press('ArrowLeft');
     assert.equal(await focusedLabel(page), 'React with 👍');
     await page.keyboard.press('ArrowLeft');
-    assert.equal(await focusedLabel(page), 'Create task');
+    assert.equal(await focusedLabel(page), 'React');
     await page.keyboard.press('ArrowRight');
     assert.equal(await focusedLabel(page), 'React with 👍');
     await page.keyboard.press('ArrowRight');
@@ -379,12 +379,14 @@ test('desktop 1440x900: quick-reaction buttons sit after Create task and before 
     await thumbs.click();
     await page.waitForFunction(() => ((window as unknown as { __pendingResolvers: unknown[] }).__pendingResolvers.length) === 1);
     assert.equal(await thumbs.getAttribute('aria-disabled'), 'true');
-    assert.equal(await chip.isDisabled(), true);
+    assert.equal(await chip.getAttribute('aria-disabled'), 'true');
+    assert.equal(await chip.evaluate((el: HTMLButtonElement) => el.disabled), false);
     await resolveNextReaction(page, { status: 500, body: { error: 'Server failed' } });
     await page.getByText("Couldn't remove your reaction. Try again.").waitFor();
     await page.waitForFunction(() => {
       const btn = document.querySelector('[data-message-id="m1"] button[aria-label="React with 👍"]');
-      return btn !== null && btn.getAttribute('aria-disabled') === null;
+      const reactionChip = document.querySelector('[data-message-id="m1"] button.deft-chip');
+      return btn !== null && btn.getAttribute('aria-disabled') === null && reactionChip !== null && reactionChip.getAttribute('aria-disabled') === null;
     });
 
     const calls = await reactionCalls(page);
@@ -477,7 +479,7 @@ test('phone 390x844, coarse touch tablet, and narrow desktop container (<340px) 
   }
 });
 
-test('thread panel: reply React menu and reaction chips (built-in and custom) disable only their own button while in flight and recover on success or error', async () => {
+test('thread panel: reply React menu and reaction chips (built-in and custom) mark only their own button aria-disabled while in flight and recover on success or error', async () => {
   const { page, errors, close } = await open({
     width: 1440,
     height: 900,
@@ -499,36 +501,39 @@ test('thread panel: reply React menu and reaction chips (built-in and custom) di
     await thumbsChip.waitFor();
     await foxChip.waitFor();
 
-    // Clicking custom emoji chip disables ONLY that chip while in flight; 👍 chip stays enabled.
+    // Clicking custom emoji chip marks ONLY that chip aria-disabled while in flight (not natively disabled); 👍 chip stays interactive.
     await page.evaluate(() => {
       (window as unknown as Record<string, unknown>).__reactionMode = 'hold';
     });
     await foxChip.click();
     await page.waitForFunction(() => ((window as unknown as { __pendingResolvers: unknown[] }).__pendingResolvers.length) === 1);
-    assert.equal(await foxChip.isDisabled(), true);
-    assert.equal(await thumbsChip.isDisabled(), false);
+    assert.equal(await foxChip.getAttribute('aria-disabled'), 'true');
+    assert.equal(await foxChip.evaluate((el: HTMLButtonElement) => el.disabled), false);
+    assert.equal(await thumbsChip.getAttribute('aria-disabled'), null);
+    assert.equal(await thumbsChip.evaluate((el: HTMLButtonElement) => el.disabled), false);
 
     // Double click while pending does not fire a second DELETE.
     await foxChip.click({ force: true });
     assert.equal(await pendingCount(page), 1);
 
-    // Error response displays existing thread failure sentence and re-enables the chip.
+    // Error response displays existing thread failure sentence and clears aria-disabled.
     await resolveNextReaction(page, { status: 500, body: { error: 'Server failed' } });
     await panel.getByRole('alert').getByText("Couldn't remove your reaction. Try again.").waitFor();
     await page.waitForFunction(() => {
       const chips = [...document.querySelectorAll<HTMLButtonElement>('[data-thread-reply="r1"] button.deft-chip')];
-      return chips.every((chip) => !chip.disabled);
+      return chips.every((chip) => chip.getAttribute('aria-disabled') === null && !chip.disabled);
     });
 
     // Retry custom chip succeeds and clears error alert.
     await foxChip.click();
     await page.waitForFunction(() => ((window as unknown as { __pendingResolvers: unknown[] }).__pendingResolvers.length) === 1);
-    assert.equal(await foxChip.isDisabled(), true);
+    assert.equal(await foxChip.getAttribute('aria-disabled'), 'true');
+    assert.equal(await foxChip.evaluate((el: HTMLButtonElement) => el.disabled), false);
     await resolveNextReaction(page, { body: { success: true } });
     await panel.getByRole('alert').waitFor({ state: 'detached' });
     await page.waitForFunction(() => {
       const chips = [...document.querySelectorAll<HTMLButtonElement>('[data-thread-reply="r1"] button.deft-chip')];
-      return chips.every((chip) => !chip.disabled);
+      return chips.every((chip) => chip.getAttribute('aria-disabled') === null && !chip.disabled);
     });
 
     // Reply More -> React picker still works for both custom toggle and built-in add (including add error alert).
@@ -585,7 +590,8 @@ test('thread panel: delayed failing reaction from an old thread does not show an
     const oldChip = reply.locator('button.deft-chip', { hasText: '👍' });
     await oldChip.click();
     await page.waitForFunction(() => ((window as unknown as { __pendingResolvers: unknown[] }).__pendingResolvers.length) === 1);
-    assert.equal(await oldChip.isDisabled(), true);
+    assert.equal(await oldChip.getAttribute('aria-disabled'), 'true');
+    assert.equal(await oldChip.evaluate((el: HTMLButtonElement) => el.disabled), false);
 
     // Switch to another message's thread while the first thread's reaction request is still in flight.
     const m2Row = page.locator('[data-message-id="m2"]');
@@ -605,13 +611,98 @@ test('thread panel: delayed failing reaction from an old thread does not show an
     }));
     assert.equal(await panel.getByRole('alert').count(), 0);
 
-    // Switching back to the first thread confirms pending state was cleared in finally (chip is re-enabled).
+    // Switching back to the first thread confirms pending state was cleared in finally (aria-disabled cleared).
     const m1Row = page.locator('[data-message-id="m1"]');
     await m1Row.hover();
     await m1Row.getByRole('button', { name: 'Reply', exact: true }).click();
     await reply.waitFor();
-    assert.equal(await reply.locator('button.deft-chip', { hasText: '👍' }).isDisabled(), false);
+    const returnedChip = reply.locator('button.deft-chip', { hasText: '👍' });
+    assert.equal(await returnedChip.getAttribute('aria-disabled'), null);
+    assert.equal(await returnedChip.evaluate((el: HTMLButtonElement) => el.disabled), false);
     assert.equal(await panel.getByRole('alert').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await close();
+  }
+});
+
+test('room and thread reaction chips keep keyboard focus while pending and ignore duplicate Enter presses', async () => {
+  const { page, errors, close } = await open({
+    width: 1440,
+    height: 900,
+    thread: true,
+    initialReactions: [{ emoji: '👍', count: 1, users: ['u-mira'] }],
+    threadReplyReactions: [{ emoji: '👍', count: 1, users: ['u-mira'] }],
+  });
+  try {
+    await page.getByRole('heading', { name: 'Thread' }).waitFor();
+    await page.evaluate(() => {
+      (window as unknown as Record<string, unknown>).__reactionMode = 'hold';
+    });
+
+    // Room (SpaceChat) reaction chip keeps focus on Enter while POST is in flight.
+    const roomChip = page.locator('[data-message-id="m1"] button.deft-chip', { hasText: '👍' });
+    await roomChip.waitFor();
+    await roomChip.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => ((window as unknown as { __pendingResolvers: unknown[] }).__pendingResolvers.length) === 1);
+    assert.equal(await roomChip.evaluate((el: HTMLButtonElement) => document.activeElement === el), true);
+    assert.equal(await roomChip.getAttribute('aria-disabled'), 'true');
+    assert.equal(await roomChip.evaluate((el: HTMLButtonElement) => el.disabled), false);
+
+    // Second Enter while in flight sends nothing and keeps focus on the chip.
+    await page.keyboard.press('Enter');
+    const roomPostCount = (await reactionCalls(page)).filter((c) => c.method === 'POST' && c.url === '/api/messages/m1/reactions').length;
+    assert.equal(roomPostCount, 1);
+    assert.equal(await pendingCount(page), 1);
+    assert.equal(await roomChip.evaluate((el: HTMLButtonElement) => document.activeElement === el), true);
+
+    // Releasing the held POST clears aria-disabled cleanly while keeping focus on the chip.
+    await resolveNextReaction(page, { body: { success: true } });
+    await page.waitForFunction(() => {
+      const chip = document.querySelector('[data-message-id="m1"] button.deft-chip');
+      return chip !== null && chip.getAttribute('aria-disabled') === null;
+    });
+    assert.equal(await roomChip.getAttribute('aria-disabled'), null);
+    assert.equal(await roomChip.evaluate((el: HTMLButtonElement) => el.disabled), false);
+    assert.equal(await roomChip.evaluate((el: HTMLButtonElement) => document.activeElement === el), true);
+
+    // Thread (ThreadPanel) reaction chip keeps focus on Enter while POST is in flight.
+    const panel = page.locator('[data-side-panel]');
+    const reply = panel.locator('[data-thread-reply="r1"]');
+    const threadChip = reply.locator('button.deft-chip', { hasText: '👍' });
+    await threadChip.waitFor();
+    await threadChip.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => ((window as unknown as { __pendingResolvers: unknown[] }).__pendingResolvers.length) === 1);
+    assert.equal(await threadChip.evaluate((el: HTMLButtonElement) => document.activeElement === el), true);
+    assert.equal(await threadChip.getAttribute('aria-disabled'), 'true');
+    assert.equal(await threadChip.evaluate((el: HTMLButtonElement) => el.disabled), false);
+
+    // Second Enter while in flight sends nothing and keeps focus on the chip.
+    await page.keyboard.press('Enter');
+    const threadPostCount = (await reactionCalls(page)).filter((c) => c.method === 'POST' && c.url === '/api/messages/r1/reactions').length;
+    assert.equal(threadPostCount, 1);
+    assert.equal(await pendingCount(page), 1);
+    assert.equal(await threadChip.evaluate((el: HTMLButtonElement) => document.activeElement === el), true);
+
+    // Releasing the held POST clears aria-disabled cleanly while keeping focus on the chip.
+    await resolveNextReaction(page, { body: { success: true } });
+    await page.waitForFunction(() => {
+      const chip = document.querySelector('[data-thread-reply="r1"] button.deft-chip');
+      return chip !== null && chip.getAttribute('aria-disabled') === null;
+    });
+    assert.equal(await threadChip.getAttribute('aria-disabled'), null);
+    assert.equal(await threadChip.evaluate((el: HTMLButtonElement) => el.disabled), false);
+    assert.equal(await threadChip.evaluate((el: HTMLButtonElement) => document.activeElement === el), true);
+
+    assert.deepEqual(
+      (await reactionCalls(page)).map((c) => `${c.method} ${c.url} ${c.emoji}`),
+      [
+        'POST /api/messages/m1/reactions 👍',
+        'POST /api/messages/r1/reactions 👍',
+      ],
+    );
     assert.deepEqual(errors, []);
   } finally {
     await close();

@@ -2805,6 +2805,24 @@ const MessageRow = memo(function MessageRow({
                 />
               )}
             </div>
+            {showQuickReactions && QUICK_REACTION_EMOJIS.map((emoji) => {
+              const reacted = Boolean(userId && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(userId)));
+              const pending = pendingEmojis.has(emoji);
+              return (
+                <button
+                  key={emoji} type="button" tabIndex={-1} aria-disabled={pending || undefined}
+                  className={`deft-icon-button h-8 w-8 text-[15px] leading-none${pending ? ' opacity-50 cursor-default' : ''}`}
+                  style={reacted ? { background: 'var(--bg-active)' } : undefined}
+                  aria-pressed={reacted} aria-label={`React with ${emoji}`} title={`React with ${emoji}`}
+                  onClick={() => {
+                    if (pending) return;
+                    void toggleReaction(msg.id, emoji);
+                  }}
+                >
+                  {emoji}
+                </button>
+              );
+            })}
 
             {/* Reply button */}
             <button
@@ -2848,24 +2866,6 @@ const MessageRow = memo(function MessageRow({
             >
               <CheckSquare size={16} strokeWidth={1.5} />
             </button>
-            {showQuickReactions && QUICK_REACTION_EMOJIS.map((emoji) => {
-              const reacted = Boolean(userId && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(userId)));
-              const pending = pendingEmojis.has(emoji);
-              return (
-                <button
-                  key={emoji} type="button" tabIndex={-1} aria-disabled={pending || undefined}
-                  className={`deft-icon-button h-8 w-8 text-[15px] leading-none${pending ? ' opacity-50 cursor-default' : ''}`}
-                  style={reacted ? { background: 'var(--bg-active)' } : undefined}
-                  aria-pressed={reacted} aria-label={`React with ${emoji}`} title={`React with ${emoji}`}
-                  onClick={() => {
-                    if (pending) return;
-                    void toggleReaction(msg.id, emoji);
-                  }}
-                >
-                  {emoji}
-                </button>
-              );
-            })}
             </>}
 
             <div className="relative">
@@ -3329,6 +3329,7 @@ function MessageReactions({
     <div className="flex flex-wrap gap-1.5 mt-1.5">
       {(reactions ?? []).map((reaction) => {
         const userReacted = userId ? reaction.users.includes(userId) : false;
+        const pending = isPending(reaction.emoji);
         const names = orgMembers
           ? reaction.users.map(id => orgMembers.find(m => m.id === id)?.name).filter(Boolean)
           : [];
@@ -3338,12 +3339,15 @@ function MessageReactions({
         return (
           <button
             key={reaction.emoji}
-            onClick={() => onToggle(reaction.emoji)}
-            disabled={isPending(reaction.emoji)}
+            onClick={() => {
+              if (pending) return;
+              onToggle(reaction.emoji);
+            }}
+            aria-disabled={pending || undefined}
             title={tooltip || undefined}
             type="button"
             aria-pressed={userReacted}
-            className="deft-chip justify-center"
+            className={`deft-chip justify-center${pending ? ' opacity-60 cursor-default' : ''}`}
           >
             {parseCustomEmojiToken(reaction.emoji) ? (
               <CustomEmojiReaction
