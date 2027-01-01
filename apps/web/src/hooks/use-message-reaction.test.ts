@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { getActiveSessionCacheScope, setActiveSessionCacheScope } from '../lib/session-cache';
 import {
   QUICK_REACTION_EMOJIS,
   QUICK_REACTION_MIN_VIEWPORT,
@@ -7,7 +8,6 @@ import {
   claimPendingReaction,
   getPendingReactionsSnapshot,
   pendingEmojisForMessage,
-  releasePendingReaction,
   subscribePendingReactions,
   watchQuickReactionsEnabled,
 } from './use-message-reaction';
@@ -361,28 +361,34 @@ test('claimPendingReaction refuses duplicate claims across independent callers u
     notifications += 1;
   });
   const initialSnapshot = getPendingReactionsSnapshot();
+  let releaseFirst: (() => void) | null = null;
+  let releaseSecond: (() => void) | null = null;
   try {
-    assert.equal(claimPendingReaction('msg-dup', '👍'), true);
+    releaseFirst = claimPendingReaction('msg-dup', '👍');
+    assert.ok(releaseFirst);
     assert.equal(notifications, 1);
     assert.equal(pendingEmojisForMessage(getPendingReactionsSnapshot(), 'msg-dup').has('👍'), true);
 
-    assert.equal(claimPendingReaction('msg-dup', '👍'), false);
+    assert.equal(claimPendingReaction('msg-dup', '👍'), null);
     assert.equal(notifications, 1);
 
-    releasePendingReaction('msg-dup', '❤️');
-    assert.equal(notifications, 1);
-
-    releasePendingReaction('msg-dup', '👍');
+    releaseFirst();
     assert.equal(notifications, 2);
     assert.equal(pendingEmojisForMessage(getPendingReactionsSnapshot(), 'msg-dup').has('👍'), false);
     assert.equal(getPendingReactionsSnapshot(), initialSnapshot);
 
-    assert.equal(claimPendingReaction('msg-dup', '👍'), true);
+    releaseFirst();
+    assert.equal(notifications, 2);
+
+    releaseSecond = claimPendingReaction('msg-dup', '👍');
+    assert.ok(releaseSecond);
     assert.equal(notifications, 3);
   } finally {
-    releasePendingReaction('msg-dup', '👍');
+    releaseFirst?.();
+    releaseSecond?.();
     unsubscribe();
   }
+  assert.equal(getPendingReactionsSnapshot(), initialSnapshot);
 });
 
 test('pendingEmojisForMessage returns a stable empty set and isolates per-message set references', () => {
@@ -394,41 +400,102 @@ test('pendingEmojisForMessage returns a stable empty set and isolates per-messag
   assert.equal(emptyB, emptyC);
   assert.equal(emptyA.size, 0);
 
+  let releaseB: (() => void) | null = null;
+  let releaseAThumbs: (() => void) | null = null;
+  let releaseAParty: (() => void) | null = null;
   try {
-    assert.equal(claimPendingReaction('msg-b', '❤️'), true);
+    releaseB = claimPendingReaction('msg-b', '❤️');
+    assert.ok(releaseB);
     const snapshotAfterB = getPendingReactionsSnapshot();
     const pendingB = pendingEmojisForMessage(snapshotAfterB, 'msg-b');
     assert.equal(pendingB.has('❤️'), true);
     assert.equal(pendingEmojisForMessage(snapshotAfterB, 'msg-a'), emptyA);
     assert.equal(pendingEmojisForMessage(snapshotAfterB, 'msg-c'), emptyC);
 
-    assert.equal(claimPendingReaction('msg-a', '👍'), true);
+    releaseAThumbs = claimPendingReaction('msg-a', '👍');
+    assert.ok(releaseAThumbs);
     const snapshotAfterAClaim = getPendingReactionsSnapshot();
     assert.equal(pendingEmojisForMessage(snapshotAfterAClaim, 'msg-a').has('👍'), true);
     assert.equal(pendingEmojisForMessage(snapshotAfterAClaim, 'msg-b'), pendingB);
     assert.equal(pendingEmojisForMessage(snapshotAfterAClaim, 'msg-c'), emptyC);
 
-    assert.equal(claimPendingReaction('msg-a', '🎉'), true);
+    releaseAParty = claimPendingReaction('msg-a', '🎉');
+    assert.ok(releaseAParty);
     const snapshotAfterASecond = getPendingReactionsSnapshot();
     assert.equal(pendingEmojisForMessage(snapshotAfterASecond, 'msg-a').has('👍'), true);
     assert.equal(pendingEmojisForMessage(snapshotAfterASecond, 'msg-a').has('🎉'), true);
     assert.equal(pendingEmojisForMessage(snapshotAfterASecond, 'msg-b'), pendingB);
 
-    releasePendingReaction('msg-a', '👍');
+    releaseAThumbs();
     const snapshotAfterAPartialRelease = getPendingReactionsSnapshot();
     assert.equal(pendingEmojisForMessage(snapshotAfterAPartialRelease, 'msg-a').has('👍'), false);
     assert.equal(pendingEmojisForMessage(snapshotAfterAPartialRelease, 'msg-a').has('🎉'), true);
     assert.equal(pendingEmojisForMessage(snapshotAfterAPartialRelease, 'msg-b'), pendingB);
 
-    releasePendingReaction('msg-a', '🎉');
+    releaseAParty();
     const snapshotAfterAFullRelease = getPendingReactionsSnapshot();
     assert.equal(pendingEmojisForMessage(snapshotAfterAFullRelease, 'msg-a'), emptyA);
     assert.equal(pendingEmojisForMessage(snapshotAfterAFullRelease, 'msg-b'), pendingB);
     assert.equal(pendingEmojisForMessage(snapshotAfterAFullRelease, 'msg-c'), emptyC);
   } finally {
-    releasePendingReaction('msg-a', '👍');
-    releasePendingReaction('msg-a', '🎉');
-    releasePendingReaction('msg-b', '❤️');
+    releaseAThumbs?.();
+    releaseAParty?.();
+    releaseB?.();
   }
   assert.equal(getPendingReactionsSnapshot(), initialSnapshot);
+});
+
+test('session scope change clears pending reaction claims and invalidates stale release callbacks', () => {
+  const prevScope = getActiveSessionCacheScope();
+  const initialSnapshot = getPendingReactionsSnapshot();
+  let notifications = 0;
+  const unsubscribe = subscribePendingReactions(() => {
+    notifications += 1;
+  });
+  let releaseA: (() => void) | null = null;
+  let releaseB: (() => void) | null = null;
+  let releaseB2: (() => void) | null = null;
+  try {
+    setActiveSessionCacheScope('org-1:user-a');
+    releaseA = claimPendingReaction('m-shared', '👍');
+    assert.ok(releaseA);
+    assert.equal(pendingEmojisForMessage(getPendingReactionsSnapshot(), 'm-shared').has('👍'), true);
+    const notificationsBeforeSwitch = notifications;
+
+    setActiveSessionCacheScope('org-1:user-b');
+    assert.equal(notifications, notificationsBeforeSwitch + 1);
+    assert.equal(pendingEmojisForMessage(getPendingReactionsSnapshot(), 'm-shared').size, 0);
+    assert.equal(getPendingReactionsSnapshot(), initialSnapshot);
+
+    releaseB = claimPendingReaction('m-shared', '👍');
+    assert.ok(releaseB);
+    assert.equal(pendingEmojisForMessage(getPendingReactionsSnapshot(), 'm-shared').has('👍'), true);
+    const notificationsBeforeLateRelease = notifications;
+
+    releaseA();
+    assert.equal(notifications, notificationsBeforeLateRelease);
+    assert.equal(pendingEmojisForMessage(getPendingReactionsSnapshot(), 'm-shared').has('👍'), true);
+    assert.equal(claimPendingReaction('m-shared', '👍'), null);
+
+    releaseB();
+    assert.equal(pendingEmojisForMessage(getPendingReactionsSnapshot(), 'm-shared').size, 0);
+
+    releaseB2 = claimPendingReaction('m-shared', '👍');
+    assert.ok(releaseB2);
+    const notificationsBeforeStaleB = notifications;
+
+    releaseB();
+    assert.equal(notifications, notificationsBeforeStaleB);
+    assert.equal(pendingEmojisForMessage(getPendingReactionsSnapshot(), 'm-shared').has('👍'), true);
+
+    releaseB2();
+    assert.equal(pendingEmojisForMessage(getPendingReactionsSnapshot(), 'm-shared').size, 0);
+    assert.equal(getPendingReactionsSnapshot(), initialSnapshot);
+  } finally {
+    releaseA?.();
+    releaseB?.();
+    releaseB2?.();
+    setActiveSessionCacheScope(prevScope);
+    unsubscribe();
+  }
 });

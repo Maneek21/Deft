@@ -71,7 +71,6 @@ import {
   QUICK_REACTION_EMOJIS,
   claimPendingReaction,
   pendingEmojisForMessage,
-  releasePendingReaction,
   usePendingMessageReactions,
   useQuickReactionsEnabled,
 } from '@/hooks/use-message-reaction';
@@ -1786,7 +1785,9 @@ export function SpaceChat({
     setEmojiPickerMsgId(null);
     const msg = messages.find((m) => m.id === msgId);
     const key = `${msgId}:${emoji}`;
-    if (!msg || !claimPendingReaction(msgId, emoji)) return;
+    if (!msg) return;
+    const release = claimPendingReaction(msgId, emoji);
+    if (!release) return;
     const removing = Boolean(user && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(user.id)));
     try {
       const { done, said, paused } = removing
@@ -1794,7 +1795,7 @@ export function SpaceChat({
         : await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
       ended(done, `message-reaction:${key}`, paused && said ? said : removing ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.");
     } finally {
-      releasePendingReaction(msgId, emoji);
+      release();
     }
   };
 

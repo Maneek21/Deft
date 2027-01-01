@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useSyncExternalStore, type RefObject } from 'react';
+import { onActiveSessionCacheScopeChange } from '../lib/session-cache';
 
 export const QUICK_REACTION_EMOJIS = ['👍', '❤️', '🎉'] as const;
 export const QUICK_REACTION_MIN_VIEWPORT = 768;
@@ -9,11 +10,20 @@ export const QUICK_REACTION_MIN_WIDTH = 340;
 const EMPTY_PENDING_EMOJIS: ReadonlySet<string> = new Set();
 const EMPTY_PENDING_MAP: ReadonlyMap<string, ReadonlySet<string>> = new Map();
 let pendingSnapshot: ReadonlyMap<string, ReadonlySet<string>> = EMPTY_PENDING_MAP;
+let pendingEpoch = 0;
 const pendingListeners = new Set<() => void>();
 
 const notifyPendingListeners = () => {
   for (const listener of pendingListeners) listener();
 };
+
+onActiveSessionCacheScopeChange(() => {
+  pendingEpoch += 1;
+  if (pendingSnapshot !== EMPTY_PENDING_MAP) {
+    pendingSnapshot = EMPTY_PENDING_MAP;
+    notifyPendingListeners();
+  }
+});
 
 export const subscribePendingReactions = (listener: () => void) => {
   pendingListeners.add(listener);
@@ -25,19 +35,25 @@ export const subscribePendingReactions = (listener: () => void) => {
 export const getPendingReactionsSnapshot = () => pendingSnapshot;
 const getPendingReactionsServerSnapshot = () => EMPTY_PENDING_MAP;
 
-export function claimPendingReaction(msgId: string, emoji: string): boolean {
+export function claimPendingReaction(msgId: string, emoji: string): (() => void) | null {
   const current = pendingSnapshot.get(msgId);
-  if (current?.has(emoji)) return false;
+  if (current?.has(emoji)) return null;
+  const claimedEpoch = pendingEpoch;
   const nextSet = new Set<string>(current);
   nextSet.add(emoji);
   const nextMap = new Map(pendingSnapshot);
   nextMap.set(msgId, nextSet);
   pendingSnapshot = nextMap;
   notifyPendingListeners();
-  return true;
+  let released = false;
+  return () => {
+    if (released || claimedEpoch !== pendingEpoch) return;
+    released = true;
+    releasePendingReaction(msgId, emoji);
+  };
 }
 
-export function releasePendingReaction(msgId: string, emoji: string): void {
+function releasePendingReaction(msgId: string, emoji: string): void {
   const current = pendingSnapshot.get(msgId);
   if (!current?.has(emoji)) return;
   const nextMap = new Map(pendingSnapshot);

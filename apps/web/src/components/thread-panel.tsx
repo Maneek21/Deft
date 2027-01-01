@@ -46,7 +46,6 @@ import { parseCustomEmojiToken, useCustomEmoji } from '@/hooks/use-custom-emoji'
 import {
   claimPendingReaction,
   pendingEmojisForMessage,
-  releasePendingReaction,
   usePendingMessageReactions,
 } from '@/hooks/use-message-reaction';
 import { CustomEmojiReaction } from './custom-emoji';
@@ -1235,7 +1234,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     setEmojiPickerMsgId(null);
     const threadParentId = messageId;
     const msg = msgId === threadParentId ? shownParent : replies.find((r) => r.id === msgId);
-    if (!msg || !claimPendingReaction(msgId, emoji)) return;
+    if (!msg) return;
+    const release = claimPendingReaction(msgId, emoji);
+    if (!release) return;
     const removing = Boolean(user && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(user.id)));
     try {
       const { done, said, paused } = removing
@@ -1245,7 +1246,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         setReactionError(done ? null : paused && said ? said : removing ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.");
       }
     } finally {
-      releasePendingReaction(msgId, emoji);
+      release();
     }
   };
 
