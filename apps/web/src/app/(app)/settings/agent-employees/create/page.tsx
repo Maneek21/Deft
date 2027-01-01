@@ -9,7 +9,7 @@ import { useChatContext } from '@/lib/chat-context';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
 import { ownAgentAnswersOnly, ownAgentKind, setupCodeNote } from '@/lib/agent-bridge-setup';
 import {
-  CHANGE_RECORDS_LABEL, CHANGE_RECORDS_NOTE, CHANGE_RECORDS_SCOPE, DOCUMENT_ACCESS_LABELS, documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess, type DocumentAccess,
+  CHANGE_RECORDS_LABEL, CHANGE_RECORDS_NOTE, CHANGE_RECORDS_SCOPE, DOCUMENT_ACCESS_LABELS, DOCUMENT_COMMENT_NOTE, documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess, type DocumentAccess,
 } from '@/lib/agent-document-access';
 import { accessCreateFields, fetchChannelChoices, type ChannelChoice } from '@/lib/agent-posting-only';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
@@ -706,7 +706,7 @@ function CreateAgentForm() {
             </label>
           ))}
           <p className="text-[11px] mt-1" style={{ color: 'var(--on-surface-variant)' }}>
-            Off by default. The agent still sees only documents its own account can open.
+            Off by default. The agent still sees only documents its own account can open. {DOCUMENT_COMMENT_NOTE}
           </p>
         </fieldset>
 
