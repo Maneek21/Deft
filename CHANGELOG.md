@@ -10,6 +10,22 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.19] — 2027-01-02 (prerelease)
+
+A small update for installations that stay on 171.18 for now. **If you already run preview.172 or later, do not install this version:** it is older. Its changes come to that line with preview.184.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4 or a later 171 version, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.18 and 171.17 run on the same database.
+
+### Changed
+
+- **A connected tool keeps its connection until the call using it has finished.** When all connections of a workspace are in use, the next call waits for a free place. A call that waits too long or is cancelled first is not sent. A call cancelled after it was sent is reported with an unknown outcome and is not repeated.
+- **Opening Attention, or its badge, no longer makes anyone a reviewer of a waiting request.** The people who can review a request see it in the same places as before.
+- **When an agent's request refers to a chat message, its details and the link to that message are shown to people who can open the conversation.** Other reviewers see what kind of request it is, and the notification opens the request in the Inbox.
+
 ## [0.3.0-preview.171.18] — 2026-12-31 (prerelease)
 
 A small update for installations that stay on 171.17 for now. **If you already run preview.172 or later, do not install this version:** it is older. Its changes come to that line with preview.180.

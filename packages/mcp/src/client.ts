@@ -145,7 +145,17 @@ interface PoolEntry {
   client: Client;
   config: MCPConnectionConfig;
   lastUsed: number;
+  users: number;
 }
+
+// A managed operation holds its exact entry, even if the same ID is reconnected.
+interface PoolUse {
+  entry?: PoolEntry;
+  deadline?: number;
+  signal?: AbortSignal;
+}
+
+class PoolUnavailable extends Error {}
 
 interface HealthEntry {
   failureCount: number;
@@ -208,6 +218,11 @@ function toolErrorMessage(result: CallToolResult): string {
  */
 export class MCPClientManager {
   private pool = new Map<string, PoolEntry>();
+  private managedRequests = new WeakMap<MCPConnectionConfig, PoolUse>();
+  private openings = new Map<() => void, Pick<MCPConnectionConfig, "orgId" | "connectionId">>();
+  private waiters = new Map<() => void, string>();
+  private shutdowns = 0;
+  private closings = new Map<string, number>();
   private health = new Map<string, HealthEntry>();
   private orgConnectionCount = new Map<string, Set<string>>();
   private toolCache = new ToolCache();
@@ -227,73 +242,137 @@ export class MCPClientManager {
     return envVal ? parseInt(envVal, 10) : MAX_CONNECTIONS_DEFAULT;
   }
 
+  // Each call gets a distinct key, even when two calls share the same config.
+  private managedConfig(config: MCPConnectionConfig, use: PoolUse): MCPConnectionConfig {
+    const request = { ...config };
+    this.managedRequests.set(request, use);
+    return request;
+  }
+
   /**
    * Connect to an MCP server. Returns the pooled client if already connected.
-   * Evicts LRU connection if org is at max capacity.
+   * Prefer the least recently used idle client, waiting if every slot is busy.
    */
   async connect(config: MCPConnectionConfig): Promise<Client> {
-    const health = this.health.get(config.connectionId);
-    if (health && Date.now() < health.backoffUntil) {
-      throw new Error(
-        `Connection ${config.connectionId} is in backoff until ${new Date(health.backoffUntil).toISOString()}`
-      );
-    }
-    if (health?.backoffUntil && Date.now() >= health.backoffUntil) {
-      this.health.delete(config.connectionId);
+    const generation = this.shutdowns;
+    if (!this.idleTimer) this.startIdleCleanup();
+    const use = this.managedRequests.get(config);
+    if (use) this.managedRequests.delete(config);
+    const { connectionId, orgId } = config;
+    const begun = this.closingsOf(connectionId);
+    const deadline = Date.now() + EXECUTE_TIMEOUT_MS;
+    let waited = false;
+    for (;;) {
+      if (this.shutdowns !== generation || use?.signal?.aborted) throw new PoolUnavailable("Connection cancelled before sending.");
+      if (this.closingsOf(connectionId) !== begun) throw new PoolUnavailable("This connection was changed meanwhile. Try again.");
+      if (waited && Date.now() >= deadline) throw new PoolUnavailable("All connections are busy. Nothing was sent.");
+
+      const health = this.health.get(connectionId);
+      if (health && Date.now() < health.backoffUntil) {
+        throw new Error(
+          `Connection ${connectionId} is in backoff until ${new Date(health.backoffUntil).toISOString()}`
+        );
+      }
+      if (health?.backoffUntil) this.health.delete(connectionId);
+
+      const existing = this.pool.get(connectionId);
+      if (existing) return this.take(existing, use);
+      if (this.makeRoom(orgId)) break;
+      waited = true;
+      if (use) use.deadline = deadline;
+      await this.waitForRoom(orgId, deadline, use?.signal);
     }
 
-    const existing = this.pool.get(config.connectionId);
-    if (existing) {
-      existing.lastUsed = Date.now();
-      return existing.client;
-    }
-
-    // Enforce per-org limit, evict LRU if needed
-    await this.enforceOrgLimit(config.orgId);
-
-    let client: Client;
-    try {
-      client = await this.connectFreshClient(
-        config,
-        `deft-mcp-${config.connectionSlug}`
-      );
-    } catch (error) {
-      throw error;
-    }
-
-    const entry: PoolEntry = {
-      client,
-      config,
-      lastUsed: Date.now(),
+    // Reserve before yielding so two woken operations cannot take the same place.
+    // Standalone connect() calls retain their parallel handshake behavior.
+    const release = () => {
+      use?.signal?.removeEventListener("abort", release);
+      if (this.openings.delete(release)) this.wakeWaiters(orgId);
     };
+    if (use) {
+      this.openings.set(release, { orgId, connectionId });
+      use.signal?.addEventListener("abort", release, { once: true });
+    }
+    try {
+      const remaining = waited ? deadline - Date.now() : undefined;
+      if (remaining !== undefined && remaining <= 0) throw new PoolUnavailable("All connections are busy. Nothing was sent.");
+      const client = await this.connectFreshClient(config, `deft-mcp-${config.connectionSlug}`, remaining, Boolean(use));
+      if (this.shutdowns !== generation || this.closingsOf(connectionId) !== begun) {
+        void client.close().catch(() => {});
+        throw new PoolUnavailable("This connection was changed meanwhile. Try again.");
+      }
 
-    this.pool.set(config.connectionId, entry);
-    this.trackOrgConnection(config.orgId, config.connectionId);
+      if (use?.signal?.aborted) {
+        void client.close().catch(() => {});
+        throw new PoolUnavailable("Connection cancelled before sending.");
+      }
 
-    return client;
+      const sooner = this.pool.get(connectionId);
+      if (sooner) {
+        void client.close().catch(() => {});
+        return this.take(sooner, use);
+      }
+
+      const entry = { client, config, lastUsed: Date.now(), users: 0 };
+      this.pool.set(connectionId, entry);
+      this.trackOrgConnection(orgId, connectionId);
+      return this.take(entry, use);
+    } catch (error) {
+      if (this.shutdowns !== generation) throw new PoolUnavailable("Connection cancelled before sending.");
+      if (use?.signal?.aborted && !(error instanceof Error && isAuthenticationError(error.message))) {
+        throw new PoolUnavailable("Connection cancelled before sending.");
+      }
+      throw error;
+    } finally {
+      release();
+    }
   }
 
   /**
    * Disconnect a specific connection and remove from pool.
    */
   async disconnect(connectionId: string, clearHealth = true): Promise<void> {
-    const entry = this.pool.get(connectionId);
-    if (!entry) {
-      this.toolCache.invalidate(connectionId);
-      if (clearHealth) this.health.delete(connectionId);
-      return;
+    this.closings.set(connectionId, this.closingsOf(connectionId) + 1);
+    for (const [release, pending] of this.openings) {
+      if (pending.connectionId === connectionId) release();
     }
+    await this.closeKept(connectionId, clearHealth);
+  }
 
+  // Evicting an idle entry does not revoke queued work for the same settings.
+  private async closeKept(connectionId: string, clearHealth: boolean): Promise<void> {
+    const entry = this.pool.get(connectionId);
+    this.toolCache.invalidate(connectionId);
+    if (clearHealth) this.health.delete(connectionId);
+    this.wakeWaiters(entry?.config.orgId);
+    if (!entry) return;
+    this.pool.delete(connectionId);
+    this.removeOrgConnection(entry.config.orgId, connectionId);
     try {
       await entry.client.close();
     } catch {
       // Ignore close errors
     }
+  }
 
-    this.pool.delete(connectionId);
-    this.removeOrgConnection(entry.config.orgId, connectionId);
-    this.toolCache.invalidate(connectionId);
-    if (clearHealth) this.health.delete(connectionId);
+  private closingsOf(connectionId: string): number {
+    return this.closings.get(connectionId) ?? 0;
+  }
+
+  /**
+   * Whether a failure says nothing about the connection as it is now: another client than the one that failed is kept,
+   * or its settings changed since the attempt began.
+   */
+  private isReplaced(connectionId: string, failed: Client | undefined, begun: number): boolean {
+    const kept = this.pool.get(connectionId);
+    return this.closingsOf(connectionId) !== begun || (kept !== undefined && kept.client !== failed);
+  }
+
+  /** Counts a failure and closes the connection that failed. */
+  private async noteFailure(connectionId: string, failed: Client | undefined, begun: number): Promise<void> {
+    if (this.isReplaced(connectionId, failed, begun)) return;
+    this.recordFailure(connectionId);
+    await this.closeKept(connectionId, false);
   }
 
   /**
@@ -307,13 +386,16 @@ export class MCPClientManager {
   /** Test a connection once and retain a policy-free provider projection from
    * the same listTools response. */
   async testToolDiscovery(config: MCPConnectionConfig): Promise<MCPToolDiscovery> {
+    const generation = this.shutdowns;
     const client = await this.connectFreshClient(
       config,
       `deft-mcp-test-${config.connectionSlug}`
     );
 
     try {
+      if (this.shutdowns !== generation) throw new PoolUnavailable("Connection cancelled before sending.");
       const result = await client.listTools();
+      if (this.shutdowns !== generation) throw new PoolUnavailable("Discovery cancelled during shutdown.");
       return {
         tools: result.tools.map((tool) => this.mapTool(tool, config, [])),
         providerTools: result.tools.map((tool) => this.mapProviderTool(tool)),
@@ -344,15 +426,23 @@ export class MCPClientManager {
     config: MCPConnectionConfig,
     overrides: MCPToolOverride[] = []
   ): Promise<MCPToolDiscovery> {
+    const generation = this.shutdowns;
     let result;
+    const use: PoolUse = {};
+    let client: Client | undefined;
+    const begun = this.closingsOf(config.connectionId);
     try {
-      const client = await this.connect(config);
+      client = await this.connect(this.managedConfig(config, use));
+      this.checkUse(use);
       result = await client.listTools({}, { cacheMode: "refresh" });
+      if (this.shutdowns !== generation) throw new PoolUnavailable("Discovery cancelled during shutdown.");
       this.clearFailures(config.connectionId);
     } catch (error) {
-      this.recordFailure(config.connectionId);
-      await this.disconnect(config.connectionId, false);
+      if (error instanceof PoolUnavailable || this.shutdowns !== generation) throw error;
+      await this.noteFailure(config.connectionId, client, begun);
       throw error;
+    } finally {
+      this.release(use);
     }
 
     const providerTools = result.tools.map((tool) => this.mapProviderTool(tool));
@@ -364,7 +454,7 @@ export class MCPClientManager {
       });
 
     const discovery = { tools, providerTools };
-    this.toolCache.setDiscovery(config.connectionId, discovery);
+    if (this.closingsOf(config.connectionId) === begun) this.toolCache.setDiscovery(config.connectionId, discovery);
     return discovery;
   }
 
@@ -400,22 +490,28 @@ export class MCPClientManager {
   async executeTool(
     config: MCPConnectionConfig,
     toolName: string,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<MCPResult> {
+    const generation = this.shutdowns;
+    const use: PoolUse = { signal };
     const startTime = Date.now();
+    let client: Client | undefined;
+    const begun = this.closingsOf(config.connectionId);
 
     try {
-      const client = await this.connect(config);
-      const entry = this.pool.get(config.connectionId);
-      if (entry) entry.lastUsed = Date.now();
+      client = await this.connect(this.managedConfig(config, use));
+      this.checkUse(use);
 
       const result = await client.callTool(
         { name: toolName, arguments: params },
-        { timeout: EXECUTE_TIMEOUT_MS }
+        { timeout: EXECUTE_TIMEOUT_MS, signal }
       );
 
       // The connection itself worked even when the tool returned isError.
-      this.clearFailures(config.connectionId);
+      if (this.shutdowns === generation && this.closingsOf(config.connectionId) === begun) {
+        this.clearFailures(config.connectionId);
+      }
 
       return {
         success: result.isError !== true,
@@ -431,18 +527,23 @@ export class MCPClientManager {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
 
+      if (error instanceof PoolUnavailable) {
+        return { success: false, content: null, error: message, durationMs: Date.now() - startTime };
+      }
+      if (this.shutdowns !== generation || (signal?.aborted && !isAuthenticationError(message))) {
+        return { success: false, content: null, error: "The tool outcome is unknown.", durationMs: Date.now() - startTime };
+      }
       // Authentication failures are never retried and immediately enter backoff.
-      if (isAuthenticationError(message)) {
+      if (isAuthenticationError(message) && !this.isReplaced(config.connectionId, client, begun)) {
         this.health.set(config.connectionId, {
           failureCount: 0,
           firstFailureAt: 0,
           backoffUntil: Date.now() + BACKOFF_DURATION_MS,
         });
-        await this.disconnect(config.connectionId, false);
-        this.onAuthError?.(
-          config.connectionId,
-          "Auth token expired — reconnect required"
-        );
+        await this.closeKept(config.connectionId, false);
+        if (this.shutdowns === generation) {
+          this.onAuthError?.(config.connectionId, "Auth token expired — reconnect required");
+        }
         return {
           success: false,
           content: null,
@@ -452,14 +553,15 @@ export class MCPClientManager {
         };
       }
 
-      this.recordFailure(config.connectionId);
-      await this.disconnect(config.connectionId, false);
+      await this.noteFailure(config.connectionId, client, begun);
       return {
         success: false,
         content: null,
         error: message,
         durationMs: Date.now() - startTime,
       };
+    } finally {
+      this.release(use);
     }
   }
 
@@ -467,6 +569,10 @@ export class MCPClientManager {
    * Shut down the manager: disconnect all connections, stop idle cleanup.
    */
   async shutdown(): Promise<void> {
+    // Cancel earlier work, but allow the same manager to start again.
+    this.shutdowns++;
+    for (const release of this.openings.keys()) release();
+    this.wakeWaiters();
     if (this.idleTimer) {
       clearInterval(this.idleTimer);
       this.idleTimer = null;
@@ -475,11 +581,11 @@ export class MCPClientManager {
     const disconnects = Array.from(this.pool.keys()).map((id) =>
       this.disconnect(id)
     );
-    await Promise.allSettled(disconnects);
-
+    // A new connection may already be in use by the time the old clients close.
     this.toolCache.clear();
     this.orgConnectionCount.clear();
     this.health.clear();
+    await Promise.allSettled(disconnects);
   }
 
   // --- Private helpers ---
@@ -491,22 +597,34 @@ export class MCPClientManager {
    */
   private async connectFreshClient(
     config: MCPConnectionConfig,
-    clientName: string
+    clientName: string,
+    remaining?: number,
+    managed = false
   ): Promise<Client> {
     const client = new Client(
       { name: clientName, version: "0.0.1" },
       clientOptionsForTransport(config.transport)
     );
+    const transport = createTransport(config);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let connecting: Promise<void> | undefined;
     try {
-      await client.connect(createTransport(config));
+      connecting = client.connect(transport);
+      // A stalled handshake must not hold a reserved place indefinitely.
+      if (!managed && remaining === undefined) await connecting;
+      else await Promise.race([connecting, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(remaining === undefined
+          ? new Error("The tool server did not answer in time.")
+          : new PoolUnavailable("The connection wait expired. Nothing was sent.")), remaining ?? 120_000);
+      })]);
       return client;
     } catch (error) {
-      try {
-        await client.close();
-      } catch {
-        // Ignore teardown errors from a connection that never completed.
-      }
+      const close = () => Promise.allSettled([client.close(), transport.close()]);
+      connecting?.then(close, () => undefined);
+      void close();
       throw error;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -573,25 +691,65 @@ export class MCPClientManager {
     }
   }
 
-  private async enforceOrgLimit(orgId: string): Promise<void> {
+  private take(entry: PoolEntry, use?: PoolUse): Client {
+    entry.lastUsed = Date.now();
+    if (use) {
+      entry.users++;
+      use.entry = entry;
+    }
+    return entry.client;
+  }
+
+  private checkUse({ entry, signal, deadline }: PoolUse): void {
+    if (deadline !== undefined && Date.now() >= deadline) {
+      throw new PoolUnavailable("The connection wait expired. Nothing was sent.");
+    }
+    if (signal?.aborted || (entry && this.pool.get(entry.config.connectionId) !== entry)) {
+      throw new PoolUnavailable("Connection cancelled before sending.");
+    }
+  }
+
+  private release({ entry }: PoolUse): void {
+    if (entry && --entry.users === 0) this.wakeWaiters(entry.config.orgId);
+  }
+
+  private wakeWaiters(orgId?: string): void {
+    for (const [wake, org] of this.waiters) {
+      if (orgId === undefined || org === orgId) wake();
+    }
+  }
+
+  private waitForRoom(orgId: string, deadline: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", wake);
+        this.waiters.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, deadline - Date.now());
+      this.waiters.set(wake, orgId);
+      signal?.addEventListener("abort", wake, { once: true });
+    });
+  }
+
+  private makeRoom(orgId: string): boolean {
     const connections = this.orgConnectionCount.get(orgId);
-    if (!connections || connections.size < this.maxConnectionsPerOrg) return;
-
-    // Find LRU connection for this org
-    let lruId: string | null = null;
-    let lruTime = Infinity;
-
-    for (const connId of connections) {
-      const entry = this.pool.get(connId);
-      if (entry && entry.lastUsed < lruTime) {
-        lruTime = entry.lastUsed;
-        lruId = connId;
-      }
+    let count = connections?.size ?? 0;
+    for (const opening of this.openings.values()) {
+      if (opening.orgId === orgId) count++;
     }
+    if (count < this.maxConnectionsPerOrg) return true;
 
-    if (lruId) {
-      await this.disconnect(lruId);
+    let oldest: PoolEntry | undefined;
+    for (const id of connections ?? []) {
+      const entry = this.pool.get(id);
+      if (entry && !entry.users && (!oldest || entry.lastUsed < oldest.lastUsed)) oldest = entry;
     }
+    if (!oldest) return false;
+    const id = oldest.config.connectionId;
+    void this.closeKept(id, true);
+    return true;
   }
 
   private recordFailure(connectionId: string): void {
@@ -633,8 +791,8 @@ export class MCPClientManager {
     this.idleTimer = setInterval(() => {
       const now = Date.now();
       for (const [connectionId, entry] of this.pool) {
-        if (now - entry.lastUsed > IDLE_TIMEOUT_MS) {
-          this.disconnect(connectionId).catch(() => {
+        if (!entry.users && now - entry.lastUsed > IDLE_TIMEOUT_MS) {
+          this.closeKept(connectionId, true).catch(() => {
             // Ignore cleanup errors
           });
         }

@@ -19,7 +19,7 @@ import {
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { emitToUser } from '../socket.js';
-import { isModuleGovernedWriteActionName } from './module-action-visibility.js';
+import { citedMessageReadableSql, isModuleGovernedWriteActionName } from './module-action-visibility.js';
 import { scheduleAttentionDeliveries, scheduleAttentionDelivery } from './web-push.js';
 import { nativeDeliveryAccessSql, nativeNotificationAccessSqlLeaving } from './native-mention-visibility.js';
 import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task-visibility.js';
@@ -459,6 +459,7 @@ export function projectAttentionItem<T extends { metadata: unknown }>(item: T): 
 }
 
 type ReaderItem = {
+  link?: string | null;
   org_id: string; user_id: string; kind: string; source_type: string | null; source_id: string | null; title: string; body: string | null; metadata: unknown;
 };
 
@@ -469,23 +470,56 @@ type ReaderItem = {
  * owner or admin, an assigned reviewer) reads DOCUMENT_DRAFT_ITEM_BODY. This
  * covers items raised before fix round 4 named a draft to its reviewer, with
  * no data migration. A create_document item says that body to everyone
- * (fix round 2), and so does an item whose action is gone. Every other item
- * is returned as it is.
+ * (fix round 2), and so does an item whose action is gone. A reviewer's
+ * preview and chat link also follow the cited message's room membership.
  */
 export async function withReaderDraftItemBodies<T extends ReaderItem>(items: readonly T[]): Promise<T[]> {
   const approvals = items.filter((item) => item.kind === 'approval' && item.source_type === 'agent_action' && typeof item.source_id === 'string');
   if (approvals.length === 0) return [...items];
-  const ids = [...new Set(approvals.map((item) => item.source_id as string))];
   const orgIds = [...new Set(approvals.map((item) => item.org_id))];
-  const actions = await db.select({ id: agentActions.id, org_id: agentActions.org_id, action: agentActions.action, user_id: agentActions.user_id })
-    .from(agentActions)
-    .where(and(inArray(agentActions.id, ids), inArray(agentActions.org_id, orgIds)));
-  const byId = new Map(actions.map((action) => [action.id, action]));
+  // Read the citation once per action and reader. PostgreSQL otherwise plans
+  // the full requester rule even when every citation is readable.
+  const reader = sql.raw('audience.reader_id');
+  const actions = await db.transaction(async (tx) => {
+    const rows = await tx.select({
+      id: agentActions.id, org_id: agentActions.org_id, action: agentActions.action, user_id: agentActions.user_id,
+      reader: sql<string>`${reader}`,
+      readable: sql<boolean>`${citedMessageReadableSql(reader)}`,
+    }).from(agentActions)
+      .innerJoin(sql`unnest(${sql.param(approvals.map((item) => item.source_id))}::text[],
+        ${sql.param(approvals.map((item) => item.user_id))}::text[]) AS audience(action_id, reader_id)`,
+        sql`${agentActions.id} = audience.action_id`)
+      .where(inArray(agentActions.org_id, orgIds));
+    const ids = [...new Set(rows.filter((row) => row.readable !== true).map((row) => row.id))];
+    if (ids.length) {
+      const requesters = await tx.select({
+        id: agentActions.id, requester: sql<string | null>`${withActionRequesterSql((requester) => requester.id)}`,
+      }).from(agentActions).where(and(inArray(agentActions.org_id, orgIds), inArray(agentActions.id, ids)));
+      const byId = new Map(requesters.map((row) => [row.id, row.requester]));
+      for (const row of rows) {
+        if (row.readable !== true) row.readable = byId.get(row.id) === row.reader;
+      }
+    }
+    return rows;
+  }, { isolationLevel: 'repeatable read', accessMode: 'read only' }).catch(() => {
+    console.warn('[attention] request previews withheld after a read error');
+    return [];
+  });
+  const byReader = new Map(actions.map((action) => [`${action.id}\u0000${action.reader}`, action]));
   return items.map((item) => {
     if (item.kind !== 'approval' || item.source_type !== 'agent_action' || typeof item.source_id !== 'string') return item;
-    const action = byId.get(item.source_id);
+    const action = byReader.get(`${item.source_id}\u0000${item.user_id}`);
     const named = objectMetadata(item.metadata).action;
-    if (!action || action.org_id !== item.org_id) return isDraftTextAction(named) ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
+    if (!action || action.org_id !== item.org_id) {
+      return { ...item, body: isDraftTextAction(named) ? DOCUMENT_DRAFT_ITEM_BODY : null, ...(item.link?.startsWith('/chat?')
+        ? { link: `/inbox?lane=needs_you&action=${encodeURIComponent(item.source_id)}` } : {}) };
+    }
+    if (action.readable !== true) {
+      const body = action.action === 'edit_document' ? EDIT_SUMMARY_HIDDEN
+        : isDraftTextAction(action.action) ? DOCUMENT_DRAFT_ITEM_BODY : action.action.replaceAll('_', ' ');
+      return { ...item, body, ...(item.link?.startsWith('/chat?')
+        ? { link: `/inbox?lane=needs_you&action=${encodeURIComponent(item.source_id)}` } : {}) };
+    }
     // M7 consult O-F4: an edit's summary only for its asker.
     if (action.action === 'edit_document') return action.user_id === item.user_id ? item : { ...item, body: EDIT_SUMMARY_HIDDEN };
     if (!isDraftTextAction(action.action)) return item;
@@ -1274,7 +1308,10 @@ export async function ensureActionApprovers(action: AgentAction, knownReviewers?
   }
   // Recipients are the candidates the review gate accepts: assignees who
   // still pass the room and source checks, or the reviewers when none do.
-  const candidates = [...new Set([...reviewers, ...explicit.map((row) => row.user_id)])];
+  return currentActionRecipients(action, reviewers);
+}
+
+async function currentActionRecipients(action: AgentAction, candidates: string[]): Promise<string[]> {
   if (candidates.length === 0) return [];
   const accepted = await db.selectDistinct({ user_id: orgMembers.user_id }).from(orgMembers).where(and(
     eq(orgMembers.org_id, action.org_id),
@@ -1326,6 +1363,10 @@ export async function syncApprovalToAttention(
 ) {
   if (action.approval_status !== 'pending' || action.approval_tier === 'auto') return [];
   const userIds = await ensureActionApprovers(action, options?.reviewers);
+  return raiseApprovalItems(action, userIds, options?.deliver);
+}
+
+async function raiseApprovalItems(action: AgentAction, userIds: string[], deliver?: boolean) {
   const drafts = userIds.map((userId) => approvalToAttentionDraft(action, userId));
   const raised = await Promise.all(drafts.map((draft) => raisedAttentionItem(draft, db)));
   if (raised.every((item): item is typeof attentionItems.$inferSelect | null => item !== undefined)) return raised;
@@ -1350,7 +1391,7 @@ export async function syncApprovalToAttention(
     for (const [index, draft] of drafts.entries()) {
       const found = raised[index];
       written.push(found !== undefined ? found : await upsertAttentionItem(draft,
-        { deliver: options?.deliver, executor: tx, afterCommit: (effect) => effects.push(effect) }));
+        { deliver, executor: tx, afterCommit: (effect) => effects.push(effect) }));
     }
     return written;
   });
@@ -1445,7 +1486,9 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
     .limit(100);
   const reviewers = await loadActionReviewers(pendingActions);
   for (const action of pendingActions) {
-    await syncApprovalToAttention(action, { deliver: false, reviewers: reviewers.get(action.id) ?? [] });
+    // A badge or a missing item never grants authority. The save and decision paths own assignments.
+    const recipients = await currentActionRecipients(action, reviewers.get(action.id) ?? []);
+    await raiseApprovalItems(action, recipients, false);
   }
 }
 
