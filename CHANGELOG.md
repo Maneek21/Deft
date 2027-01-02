@@ -29,7 +29,7 @@ This is a core release with no Hermes compatibility claim.
 ### Changed
 
 - **When nobody else can decide on an agent's request, it goes to all active owners and admins the first time one of them opens or decides it,** and they see its details right away. This happens only when each of them may read everything it refers to. Requests from personal agents, changes to a document and the text of document drafts stay as they were.
-- **When an agent's request refers to a chat message, reviewers see its details and the link to that message only if they can open the conversation.** The others can still decide. They see what kind of request it is, and its notice opens the Inbox. Browser alerts for these requests always open the Inbox.
+- **When an agent's request refers to a chat message, reviewers see its details and the link to that message only if they can open the conversation.** The others see what kind of request it is and can dismiss it in Deft, but approving it there takes someone who can open the conversation. Their notice opens the Inbox. Browser alerts for these requests always open the Inbox.
 - **Nobody can be added to a conversation with an agent,** like in direct and group messages. Adding someone starts a new group instead, and the API answers `409 CONVERSATION_PEOPLE_FIXED`. Ordinary rooms work as before.
 - **A connected tool keeps its connection until the call using it has finished.** When all connections of a workspace are in use, the next call waits for a free place. A call that waits too long or is cancelled first is not sent. A call cancelled after it was sent is reported with an unknown outcome and is not repeated.
 - **Inbox opens faster when many people come back at once** and have waiting notices.
