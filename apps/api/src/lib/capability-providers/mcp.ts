@@ -120,6 +120,7 @@ export interface McpCapabilityRuntime {
     config: MCPConnectionConfig,
     operationName: string,
     input: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<MCPResult>;
   resolvePinnedExecutable?(
     orgId: string,
@@ -173,8 +174,8 @@ const databaseMcpConnectionSource: McpConnectionSource = {
 const databaseMcpCapabilityRuntime: McpCapabilityRuntime = {
   resolveExecutable: getExecutableMcpConnection,
   resolvePinnedExecutable: getExecutableMcpConnectionById,
-  executeTool: (config, operationName, input) => (
-    mcpClientManager.executeTool(config, operationName, input)
+  executeTool: (config, operationName, input, signal) => (
+    mcpClientManager.executeTool(config, operationName, input, signal)
   ),
 };
 
@@ -408,7 +409,7 @@ export class McpCapabilityProvider {
     if (request.signal?.aborted) return { status: 'not_attempted' };
 
     const call = Promise.resolve()
-      .then(() => this.runtime.executeTool(config, request.operation_name, request.input))
+      .then(() => this.runtime.executeTool(config, request.operation_name, request.input, request.signal))
       .then(
         (result) => ({ kind: 'result' as const, result }),
         () => ({ kind: 'failed' as const }),

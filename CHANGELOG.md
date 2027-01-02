@@ -10,6 +10,43 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.184] — 2027-01-02 (prerelease)
+
+Smoother when a whole team works at once: Inbox opens faster after a break, requests reach the people who can decide them, and large spreadsheets and downloads need less work.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **This version has one database upgrade, `0.3.0-preview.184`.** Make a backup, stop the old app and run `pnpm db:upgrade`. It adds two indexes, on shared task assignments and on the hidden steps of agents' work, and changes nothing that is stored. It usually takes seconds. Allow more time on a large installation: while it runs, changes to the additional people on a task wait, and messages wait for its second part. From 174 to 181 the same command runs the upgrades in between too. From 173 or older, read **Before you upgrade** of 174 below as well.
+- **To go back to 183,** start it again with the same database. Only its own `pnpm db:upgrade` refuses, because the database is newer.
+- **An API client that reads `GET /api/inbox` page by page** should send `next_cursor` back exactly as it came. It is no longer a plain time. Plain times are still accepted.
+- **Reload open pages** after the update.
+
+### Added
+
+- **Agents' messages show your team's emoji,** in rooms and threads. Text inside code stays as typed.
+
+### Changed
+
+- **When nobody else can decide on an agent's request, it goes to all active owners and admins the first time one of them opens or decides it,** and they see its details right away. This happens only when each of them may read everything it refers to. Requests from personal agents, changes to a document and the text of document drafts stay as they were.
+- **When an agent's request refers to a chat message, reviewers see its details and the link to that message only if they can open the conversation.** The others can still decide. They see what kind of request it is, and its notice opens the Inbox. Browser alerts for these requests always open the Inbox.
+- **Nobody can be added to a conversation with an agent,** like in direct and group messages. Adding someone starts a new group instead, and the API answers `409 CONVERSATION_PEOPLE_FIXED`. Ordinary rooms work as before.
+- **A connected tool keeps its connection until the call using it has finished.** When all connections of a workspace are in use, the next call waits for a free place. A call that waits too long or is cancelled first is not sent. A call cancelled after it was sent is reported with an unknown outcome and is not repeated.
+- **Inbox opens faster when many people come back at once** and have waiting notices.
+- **An agent's edit blocks a large spreadsheet for less time.**
+- **When many people send something from an app to the same project or room at once, they take turns,** and each task gets its own number. Ordinary work goes on while they wait. If a place doesn't come free within five seconds, Deft asks you to try again (`503 APP_INTEGRATION_DESTINATION_BUSY`).
+- Downloads of tasks for a guest, downloads of hours, and counts of activity need less work from the database.
+
+### Fixed
+
+- **Inbox entries that arrived at the same moment keep their order,** and none is skipped between two pages. Opening a message in a chat shows the messages around it in the right order too.
+- **When your sign-in can't be renewed during an upload to Drive, Deft takes you to the sign-in page** and doesn't send the remaining files. A sign-in that another window has renewed in the meantime is kept.
+- **A person in a call is no longer heard twice** after their connection changed.
+- **The title of a document or spreadsheet keeps what you type,** also when a refresh arrives at that moment or you come back to the page before it was saved. If that save fails, Deft tells you.
+- A picture that can't be loaded in a document says so while the page tries again.
+- Screen readers say whether a fold-out on a slide is open or closed.
+- Chat, tasks, app records and imports refuse text with a character that can't be saved, instead of answering with a server error.
+
 ## [0.3.0-preview.183] — 2027-01-01 (prerelease)
 
 Repairs for everyday work: long lists that keep their place, titles that are saved when you move on, and quick reactions.

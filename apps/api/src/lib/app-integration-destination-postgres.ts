@@ -25,8 +25,8 @@ const heldRooms=new WeakMap<object,Set<string>>();
 export function appIntegrationDestinationPostgres(input:{
  task?:Pick<AppIntegrationDestinationPorts<Tx>,'audience'|'create'>;
 }):Pick<AppIntegrationDestinationPorts<Tx>,'audience'|'receipt'|'reserve'|'complete'|'create'|'visibleResult'>{return {
- async audience(tx,caller,destination,taskDetails){
-  if(destination.kind==='task'){if(!input.task)throw deny();return input.task.audience(tx,caller,destination,taskDetails);}
+ async audience(tx,caller,destination,taskDetails,intent){
+  if(destination.kind==='task'){if(!input.task)throw deny();return input.task.audience(tx,caller,destination,taskDetails,intent);}
   const held=destination.space_id!==null&&heldRooms.get(tx)?.has(destination.space_id);
   // What only the caller sees asks for nobody else.
   const alone=destination.space_id===null&&(destination.kind==='document'||destination.kind==='note'&&destination.visibility==='private');

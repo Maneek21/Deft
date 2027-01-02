@@ -31,7 +31,7 @@ import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task
 import { signOffNoticeVisibleSql } from './task-sign-off-sql.js';
 import { taskProjectHiddenFromGuestSql } from './project-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
-import { contentVisibleByReader } from './action-content.js';
+import { previewContentByReader } from './action-content.js';
 import { onEventSql } from './event-people.js';
 import { visibleDocumentIdViewOrEditSql } from './document-access.js';
 import { sheetsEnabled } from './sheets-enabled.js';
@@ -504,6 +504,7 @@ export function projectAttentionItem<T extends { metadata: unknown }>(item: T): 
 }
 
 type ReaderItem = {
+  link?: string | null;
   org_id: string; user_id: string; kind: string; source_type: string | null; source_id: string | null; title: string; body: string | null; metadata: unknown;
 };
 
@@ -525,7 +526,8 @@ async function requestsTold(items: readonly ReaderItem[]): Promise<(item: Reader
   }
   const told = new Set<string>();
   for (const { org_id, role, items: asked } of groups.values()) {
-    const byReader = await contentVisibleByReader({ org_id, role }, [...new Set(asked.map((item) => item.user_id))], [...new Set(asked.map((item) => item.source_id!))]);
+    const byReader = await previewContentByReader({ org_id, role },
+      asked.map((item) => ({ reader_id: item.user_id, id: item.source_id! })));
     for (const [user_id, actionIds] of byReader) for (const actionId of actionIds) told.add(key({ org_id, user_id }, actionId));
   }
   return (item) => told.has(key(item, item.source_id!));
@@ -552,25 +554,41 @@ export async function withReaderDraftItemBodies<T extends ReaderItem>(items: rea
   const orgIds = [...new Set(approvals.map((item) => item.org_id))];
   const actions = await db.select({ id: agentActions.id, org_id: agentActions.org_id, action: agentActions.action, user_id: agentActions.user_id })
     .from(agentActions)
-    .where(and(inArray(agentActions.id, ids), inArray(agentActions.org_id, orgIds)));
+    .where(and(inArray(agentActions.id, ids), inArray(agentActions.org_id, orgIds)))
+    .catch(() => {
+      console.warn('[attention] approval lookup failed, withholding previews');
+      return [];
+    });
   const byId = new Map(actions.map((action) => [action.id, action]));
   const kindOf = (action: { action: string }) => action.action.replaceAll('_', ' ');
-  // A body that names the kind only has no words to ask about.
-  const inWords = approvals.filter((item) => {
+  // Even an item with no body can have a chat link naming a cited message.
+  const toCheck = approvals.filter((item) => {
     const action = byId.get(item.source_id as string);
-    return action && action.org_id === item.org_id && action.action !== 'edit_document'
+    if (!action || action.org_id !== item.org_id) return false;
+    if (item.link?.startsWith('/chat?')) return true;
+    return action.action !== 'edit_document'
       && !isDraftTextAction(action.action) && item.body !== null && item.body !== kindOf(action);
   });
-  const toldTo = told ? (item: ReaderItem) => told.has(item.source_id!) : await requestsTold(inWords);
-  const withheld = new Set<ReaderItem>(inWords.filter((item) => !toldTo(item)));
+  const toldTo = told ? (item: ReaderItem) => told.has(item.source_id!) : await requestsTold(toCheck).catch(() => {
+    console.warn('[attention] approval visibility check failed, withholding previews');
+    return () => false;
+  });
+  const withheld = new Set<ReaderItem>(toCheck.filter((item) => !toldTo(item)));
   return items.map((item) => {
     if (item.kind !== 'approval' || item.source_type !== 'agent_action' || typeof item.source_id !== 'string') return item;
     const action = byId.get(item.source_id);
     const named = objectMetadata(item.metadata).action;
-    if (!action || action.org_id !== item.org_id) return isDraftTextAction(named) ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
+    const hide = !action || action.org_id !== item.org_id || withheld.has(item);
+    if (hide && item.link?.startsWith('/chat?')) {
+      item = { ...item, link: `/inbox?lane=needs_you&action=${encodeURIComponent(item.source_id)}` };
+    }
+    if (!action || action.org_id !== item.org_id) {
+      if (isDraftTextAction(named)) return { ...item, body: DOCUMENT_DRAFT_ITEM_BODY };
+      return { ...item, body: null };
+    }
     // M7 consult O-F4: an edit's summary only for its asker.
     if (action.action === 'edit_document') return action.user_id === item.user_id ? item : { ...item, body: EDIT_SUMMARY_HIDDEN };
-    if (withheld.has(item)) return { ...item, body: kindOf(action) };
+    if (hide && !isDraftTextAction(action.action)) return { ...item, body: kindOf(action) };
     if (!isDraftTextAction(action.action)) return item;
     const hidden = action.action === DOCUMENT_DRAFT_ACTION || documentTextHiddenFrom(action, item.user_id);
     return hidden ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
@@ -1118,7 +1136,9 @@ export async function syncNotificationsToAttention(
   const asked = [...new Map(drafts.map((draft) => [eventIdentity(draft.orgId, draft.userId, draft.sourceEventId), draft])).values()];
   const texts = (values: string[]) => sql`${sql.param(values)}::text[]`;
 
-  const { projected, items } = await db.transaction(async (tx) => {
+  // A back-fill can update several existing entries in a different order from
+  // marking them seen. Retry only the transaction, before any delivery.
+  const { projected, items } = await againAfterDeadlock(() => db.transaction(async (tx) => {
     // Serialize projection for a recipient with the single-item back-fill path.
     await tx.select({ id: users.id }).from(users)
       .where(inArray(users.id, drafts.map((draft) => draft.userId))).orderBy(users.id).for('no key update');
@@ -1221,7 +1241,7 @@ export async function syncNotificationsToAttention(
 
     const projectedIds = new Set(projected.map((item) => item.id));
     return { projected, items: [...projected, ...existingItems.filter((item) => !projectedIds.has(item.id))] };
-  });
+  }));
 
   const visible = await filterVisibleAttentionItemsForDelivery(items).catch((error) => {
     console.warn('[attention] visibility check failed:');
@@ -1442,7 +1462,10 @@ export async function ensureActionApprovers(action: AgentAction, knownReviewers?
   }
   // Recipients are the candidates the review gate accepts: assignees who
   // still pass the room and source checks, or the reviewers when none do.
-  const candidates = [...new Set([...reviewers, ...explicit.map((row) => row.user_id)])];
+  return currentActionRecipients(action, reviewers);
+}
+
+async function currentActionRecipients(action: AgentAction, candidates: string[]): Promise<string[]> {
   if (candidates.length === 0) return [];
   const accepted = await db.selectDistinct({ user_id: orgMembers.user_id }).from(orgMembers).where(and(
     eq(orgMembers.org_id, action.org_id),
@@ -1494,6 +1517,17 @@ export async function syncApprovalToAttention(
 ) {
   if (action.approval_status !== 'pending' || action.approval_tier === 'auto') return [];
   const userIds = await ensureActionApprovers(action, options?.reviewers);
+  return raiseApprovalItems(action, userIds, options?.deliver);
+}
+
+/** Replaying a saved request, like backfill, must not create an assignment. */
+export async function refreshApprovalItems(action: AgentAction, reviewers?: string[]) {
+  if (action.approval_status !== 'pending' || action.approval_tier === 'auto') return [];
+  const candidates = reviewers ?? (await loadActionReviewers([action])).get(action.id) ?? [];
+  return raiseApprovalItems(action, await currentActionRecipients(action, candidates), false);
+}
+
+async function raiseApprovalItems(action: AgentAction, userIds: string[], deliver?: boolean) {
   const drafts = userIds.map((userId) => approvalToAttentionDraft(action, userId));
   const raised = await Promise.all(drafts.map((draft) => raisedAttentionItem(draft, db)));
   if (raised.every((item): item is typeof attentionItems.$inferSelect | null => item !== undefined)) return raised;
@@ -1518,7 +1552,7 @@ export async function syncApprovalToAttention(
     for (const [index, draft] of drafts.entries()) {
       const found = raised[index];
       written.push(found !== undefined ? found : await upsertAttentionItem(draft,
-        { deliver: options?.deliver, executor: tx, afterCommit: (effect) => effects.push(effect) }));
+        { deliver, executor: tx, afterCommit: (effect) => effects.push(effect) }));
     }
     return written;
   });
@@ -1541,12 +1575,11 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
   // would reach older rows, and projecting one can reopen a finished item with
   // stale text (upsertAttentionItem upserts on dedupe_key). Within the window,
   // rows already projected are found with one lookup and skipped; for them the
-  // single-row sync only read their item back. The rest still go through the
-  // single-row sync, which keeps the legacy task-link resolution.
-  const windowRows = legacyNotifications.map((notification) => ({
-    notification,
-    sourceEventId: notificationToAttentionDraft(notification).sourceEventId,
-  }));
+  // single-row sync only read their item back.
+  const windowRows = legacyNotifications.map((notification) => {
+    const { sourceEventId, sourceType, sourceId, dedupeKey } = notificationToAttentionDraft(notification);
+    return { notification, sourceEventId, dedupeKey, resolveLink: sourceType === 'task' && sourceId === notification.id && notification.link };
+  });
   const alreadyProjected = windowRows.length === 0 ? new Set<string>() : new Set((await db
     .select({ source_event_id: attentionEvents.source_event_id })
     .from(attentionEvents)
@@ -1561,9 +1594,27 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
   const missing = windowRows.filter((row) => !alreadyProjected.has(row.sourceEventId)).map((row) => row.notification);
   const unread = missing.length === 0 ? new Set<string>() : new Set((await db.select({ id: notifications.id }).from(notifications)
     .where(and(inArray(notifications.id, missing.map((row) => row.id)), eq(notifications.is_read, false)))).map((row) => row.id));
-  for (const notification of missing) {
-    if (unread.has(notification.id)) await syncNotificationToAttention(notification, { deliver: false });
+  // Keep the original order and one version per update. A repeated key starts
+  // another batch, and a legacy link may resolve to any task in the batch.
+  const batch: LegacyNotification[] = [];
+  const keys = new Set<string>();
+  const flush = async () => {
+    if (!batch.length) return;
+    await syncNotificationsToAttention(batch, { deliver: false });
+    batch.length = 0;
+    keys.clear();
+  };
+  for (const { notification, dedupeKey, resolveLink } of windowRows) {
+    if (!unread.has(notification.id)) continue;
+    if (resolveLink || keys.has(dedupeKey)) await flush();
+    if (resolveLink) {
+      await syncNotificationToAttention(notification, { deliver: false });
+    } else {
+      batch.push(notification);
+      keys.add(dedupeKey);
+    }
   }
+  await flush();
 
   // 0.3.0-preview.172 noted a mention in a project update as one in a message, which hid its item here.
   const inUpdates = legacyNotifications.filter((row) => row.type === 'mention' && metadataString(objectMetadata(row.metadata), 'project_update_id'));
@@ -1629,7 +1680,9 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
     .limit(100);
   const reviewers = await loadActionReviewers(pendingActions);
   for (const action of pendingActions) {
-    await syncApprovalToAttention(action, { deliver: false, reviewers: reviewers.get(action.id) ?? [] });
+    // A badge or a missing item never grants authority. Only the selected page
+    // can assign fallback reviewers, after checking the entire group.
+    await refreshApprovalItems(action, reviewers.get(action.id) ?? []);
   }
 }
 

@@ -21,7 +21,8 @@ import { isPausedStart } from './paused-start.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { additionalAssigneesByTask } from './task-additional-assignees.js';
 import { ENGINEERING_STATUSES } from './task-status-machine.js';
-import { shownTaskConditions, tableDays, tableFilterConditions, tableOrderBy, tableOrderKeys, taskVisibilityConditions, type TaskTableQuery } from './task-table-sql.js';
+import { shownTaskConditions, tableDays, tableFilterConditions, tableOrderBy, tableOrderKeys, type TaskTableQuery } from './task-table-sql.js';
+import { visibleTaskBatchSql } from './task-visibility.js';
 import { personListRefusal } from './team-workload.js';
 
 export const TASK_EXPORT_MAX_ROWS = 10_000;
@@ -138,7 +139,7 @@ export async function countStillReadableTasks(
     .from(tasks)
     .innerJoin(projects, eq(tasks.project_id, projects.id))
     .where(and(
-      ...taskVisibilityConditions(user),
+      visibleTaskBatchSql(user.id, user.org_id),
       sql`${tasks.id} = ANY(${sql.param([...ids])}::text[])`,
     ));
   return row?.total ?? 0;

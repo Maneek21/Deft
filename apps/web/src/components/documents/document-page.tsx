@@ -275,9 +275,11 @@ const PAPER_FACE = "print:[--font-sans:'Inter',-apple-system,BlinkMacSystemFont,
  * mid-glyph, so the editable field is a one-line-at-a-time textarea that grows with its text (Enter saves, as before).
  * Its size and face are `deft-doc-title`'s, on a phone too, where globals.css sets every field to 16 px (iOS zoom).
  */
-function TitleField({ documentId, title, editable, syncValue, onSave, onDraftChange, onEnter }: {
+function TitleField({ documentId, title, editable, syncValue, isTouched, onSave, onDraftChange, onEnter }: {
   documentId: string; title: string; editable: boolean;
   syncValue?: { value: string } | null;
+  /** Something was typed or saved after `syncValue` was decided: the field keeps it. */
+  isTouched?: () => boolean;
   onSave: (next: string) => void;
   onDraftChange?: (next: string) => void;
   /** Enter: on to the text, which saves the title as it loses the cursor. False when the text can't take it. */
@@ -315,12 +317,12 @@ function TitleField({ documentId, title, editable, syncValue, onSave, onDraftCha
   }, [editable, title, fit]);
   useEffect(() => {
     const element = field.current;
-    if (!editable || !element || !syncValue) return;
+    if (!editable || !element || !syncValue || isTouched?.()) return;
     if (element.value !== syncValue.value) {
       element.value = syncValue.value;
       fit();
     }
-  }, [editable, syncValue, fit]);
+  }, [editable, syncValue, isTouched, fit]);
   if (!editable) return <h1 className={className} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</h1>;
   return (
     <>
@@ -450,6 +452,8 @@ type QueuedTitleWrite = {
 type TitleWriteLane = {
   seq: number;
   latestTitle: string;
+  failure?: string;
+  onReopenedFailure?: (message: string) => void;
   inFlight: boolean;
   queued: QueuedTitleWrite | null;
 };
@@ -479,6 +483,11 @@ function runTitleWrite(laneKey: string, lane: TitleWriteLane, entry: QueuedTitle
     } else {
       lane.inFlight = false;
       titleWriteLanes.delete(laneKey);
+    }
+    if (isLatest && !outcome.ok && getActiveSessionCacheScope() === entry.target.scope) {
+      // The reopened page may have rendered but not yet registered its warning.
+      lane.failure = outcome.refusal.message;
+      lane.onReopenedFailure?.(lane.failure);
     }
     entry.onSettled(
       outcome.ok ? { ok: true } : { ok: false, message: outcome.refusal.message },
@@ -593,16 +602,33 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   const lastOwnSavedRef = useRef<{ scope: string; documentId: string; title: string } | null>(null);
   const seenServerTitleRef = useRef<{ scope: string; documentId: string; title: string } | null>(null);
   const [titleSync, setTitleSync] = useState<{ documentId: string; value: string } | null>(null);
+  /** Whether the title was typed or saved since `titleSync` was set. */
+  const titleTouchedRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+  // Keep the save observed on return, even if it settles before this page's effects run.
+  const reopenedLane = useMemo(() => scope ? titleWriteLanes.get(`${scope}\u0000${documentId}`) : undefined, [scope, documentId]);
   useEffect(() => {
     currentTargetRef.current = { scope: scope ?? null, documentId };
-    // Back may have started a save that is still pending when Forward reopens this page.
-    const pending = scope ? titleWriteLanes.get(`${scope}\u0000${documentId}`) : undefined;
+    const pending = reopenedLane;
     lastOwnSavedRef.current = scope && pending ? { scope, documentId, title: pending.latestTitle } : null;
-  }, [scope, documentId]);
+    committedTitleRef.current = lastOwnSavedRef.current;
+    if (!pending) return;
+    const observed = pending.seq;
+    const warn = (text: string) => {
+      if (pending.seq !== observed) return; // A newer edit has its own completion handler.
+      lastOwnSavedRef.current = null;
+      committedTitleRef.current = null;
+      setMessage({ tone: 'warn', text });
+    };
+    if (pending.failure !== undefined) return warn(pending.failure);
+    pending.onReopenedFailure = warn;
+    return () => {
+      if (pending.onReopenedFailure === warn) delete pending.onReopenedFailure;
+    };
+  }, [scope, documentId, reopenedLane]);
   const moreActionsRef = useRef<HTMLButtonElement>(null);
   const [presentation, setPresentation] = useState<{ key: string; slides: Slide[]; startedAt: number } | null>(null);
   const loseAccess = useCallback(() => {
@@ -970,8 +996,11 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
 
     pendingTitleRef.current = null;
     committedTitleRef.current = { scope, documentId, title: trimmed };
+    titleTouchedRef.current = false;
     setTitleSync({ documentId, value: serverTitle });
   }, [scope, documentId, serverTitle]);
+
+  const isTitleTouched = useCallback(() => titleTouchedRef.current, []);
 
   const saveTitleFor = useCallback((
     target: TitleWriteTarget,
@@ -1089,6 +1118,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   const notice = status ? collabNotice(status, everLive, editable, keepsUnsaved) : null;
   const encodedId = encodeURIComponent(documentId);
 
+  const pendingRename = titleEditable ? titleWriteLanes.get(`${scope}\u0000${documentId}`) : undefined;
+  const fieldTitle = pendingRename?.latestTitle ?? document.title;
   const currentCommittedTitle = () =>
     committedTitleRef.current
     && committedTitleRef.current.scope === scope
@@ -1097,6 +1128,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       : document.title.trim();
 
   const handleTitleDraft = (raw: string) => {
+    titleTouchedRef.current = true;
     if (!titleEditable) {
       pendingTitleRef.current = null;
       return;
@@ -1115,6 +1147,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   };
 
   const saveTitle = (title: string) => {
+    titleTouchedRef.current = true;
     pendingTitleRef.current = null;
     if (!titleEditable) return;
     const normalized = oneLine(title).trim();
@@ -1330,9 +1363,10 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <TitleField
                   documentId={documentId}
-                  title={document.title}
+                  title={fieldTitle}
                   editable={titleEditable}
                   syncValue={titleSync?.documentId === documentId ? titleSync : null}
+                  isTouched={isTitleTouched}
                   onDraftChange={handleTitleDraft}
                   onSave={saveTitle}
                 />
@@ -1358,9 +1392,10 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               <div ref={setTitleElement}>
                 <TitleField
                   documentId={documentId}
-                  title={document.title}
+                  title={fieldTitle}
                   editable={titleEditable}
                   syncValue={titleSync?.documentId === documentId ? titleSync : null}
+                  isTouched={isTitleTouched}
                   onDraftChange={handleTitleDraft}
                   onSave={saveTitle}
                   onEnter={() => {

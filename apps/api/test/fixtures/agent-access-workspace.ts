@@ -36,7 +36,7 @@ export async function createAgentAccessWorkspace(label: string) {
     await run(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${spaceId}, ${userId})`);
   }
 
-  async function room(type: 'public' | 'private' | 'dm' | 'group_dm', members: string[]) {
+  async function room(type: 'public' | 'private' | 'dm' | 'group_dm' | 'agent_conversation', members: string[]) {
     const id = randomUUID();
     await run(sql`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES (${id}, ${orgId}, ${`room-${id.slice(0, 8)}`}, ${type}, ${members[0] ?? null})`);
     for (const member of members) await join(id, member);

@@ -14,7 +14,7 @@ import { and, eq } from 'drizzle-orm';
 import { agentActions } from '@deft/db/schema';
 import { db } from './db.js';
 
-export async function raiseApprovalAttention(orgId: string, actionId: string | null | undefined): Promise<void> {
+export async function raiseApprovalAttention(orgId: string, actionId: string | null | undefined, saved: 'new' | 'existing' = 'new'): Promise<void> {
   if (!actionId) return;
   try {
     const [action] = await db.select().from(agentActions)
@@ -23,8 +23,9 @@ export async function raiseApprovalAttention(orgId: string, actionId: string | n
     // Nothing is raised for an action no longer pending, or of the auto tier.
     if (!action) return;
     // Loaded on use, as other callers do: the modules that save approvals stay light to import.
-    const { syncApprovalToAttention } = await import('./attention.js');
-    await syncApprovalToAttention(action, { deliver: false });
+    const attention = await import('./attention.js');
+    if (saved === 'existing') await attention.refreshApprovalItems(action);
+    else await attention.syncApprovalToAttention(action, { deliver: false });
   } catch {
     console.warn('[inbox-refresh] a pending approval was not added to Needs you yet');
   }

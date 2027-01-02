@@ -18,6 +18,7 @@ import {
   parseA1Range,
   parseA1Ref,
   parseCellKey,
+  readValidatedSheet,
   removeNullCharacters,
   SHEET_CELLS_KEY,
   SHEET_DELETED_ROWS_KEY,
@@ -193,12 +194,36 @@ test('reversible leading-apostrophe literal escaping distinguishes formulas from
   assert.equal(unescapeLiteralCell('plain'), 'plain');
 });
 
+test('a validated read reflects each edit and checks values even on deleted rows', () => {
+  const sheet = createEmptySheetSnapshot(2, 2);
+  const row = sheet.rows[0]!;
+  const key = cellKey(row, sheet.cols[0]!);
+  const doc = sheetToYDoc(sheet);
+  try {
+    const cells = doc.getMap(SHEET_CELLS_KEY);
+    cells.set(key, 7);
+    const first = readValidatedSheet(doc);
+    assert.deepEqual(first, yDocToSheet(doc));
+    cells.set(key, 8);
+    assert.equal(readValidatedSheet(doc).cells[key], 8);
+    assert.equal(first.cells[key], 7);
+    doc.getMap(SHEET_DELETED_ROWS_KEY).set(row, true);
+    assert.equal(readValidatedSheet(doc).cells[key], undefined);
+    assert.deepEqual(validateSheetYDoc(doc), { populatedCells: 0 });
+    cells.set(key, { invalid: true });
+    assert.throws(() => readValidatedSheet(doc), SheetValidationError);
+  } finally {
+    doc.destroy();
+  }
+});
+
 test('validateSheetYDoc strictly rejects invalid meta bounds, formatVersion, malformed ColumnMeta, and orphan junk', () => {
   const withDoc = (mutate: (doc: ReturnType<typeof sheetToYDoc>, snap: ReturnType<typeof createEmptySheetSnapshot>) => void) => {
     const snap = createEmptySheetSnapshot(3, 2);
     const doc = sheetToYDoc(snap);
     try {
       mutate(doc, snap);
+      assert.throws(() => readValidatedSheet(doc), SheetValidationError);
       assert.throws(() => validateSheetYDoc(doc), (err: unknown) => {
         return err instanceof SheetValidationError && err.code === 'INVALID_SHEET';
       });

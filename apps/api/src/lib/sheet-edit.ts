@@ -417,6 +417,25 @@ export function applySheetOpsToSnapshot(
   idSeed: string,
   timeZone?: string,
 ): AppliedSheetOpsResult {
+  const entries: SheetSuggestionPayloadV1['entries'] = {};
+  const applied = applySheetOps(base, ops, idSeed, { entries, timeZone });
+  return {
+    ...applied,
+    suggestionPayload: { format: 'sheet.v1', changedKeys: applied.changedKeys, entries },
+  };
+}
+
+/** Validation and direct writes need the same changes and undo data, without a suggestion to display. */
+export function applySheetOpsForWrite(base: SheetSnapshotV1, ops: readonly SheetEditOp[], idSeed: string) {
+  return applySheetOps(base, ops, idSeed);
+}
+
+function applySheetOps(
+  base: SheetSnapshotV1,
+  ops: readonly SheetEditOp[],
+  idSeed: string,
+  suggestion?: { entries: SheetSuggestionPayloadV1['entries']; timeZone: string | undefined },
+): Omit<AppliedSheetOpsResult, 'suggestionPayload'> {
   const next: SheetSnapshotV1 = {
     meta: { ...base.meta },
     rows: [...base.rows],
@@ -582,9 +601,11 @@ export function applySheetOpsToSnapshot(
     throw new SheetEditRefused('SHEET_LIMIT_EXCEEDED', err instanceof Error ? err.message : 'Spreadsheet limits exceeded');
   }
 
-  // Evaluate both base & proposed once for display strings in suggestion payloads.
-  const baseComputed = evaluateSheet(base, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
-  const nextComputed = evaluateSheet(next, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  const display = suggestion && {
+    entries: suggestion.entries,
+    before: evaluateSheet(base, { timeZone: suggestion.timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs }),
+    after: evaluateSheet(next, { timeZone: suggestion.timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs }),
+  };
 
   const baseRowIdx = new Map(base.rows.map((id, i) => [id, i]));
   const baseColIdx = new Map(base.cols.map((id, i) => [id, i]));
@@ -592,7 +613,6 @@ export function applySheetOpsToSnapshot(
   const nextColIdx = new Map(next.cols.map((id, i) => [id, i]));
 
   const changedKeys: string[] = [];
-  const entries: Record<string, SheetSuggestionEntryV1> = {};
   const before_cells: Record<string, CellRawValue | null> = {};
   const after_hashes: Record<string, string | null> = {};
   const before_col_meta: Record<string, ColumnMeta | null> = {};
@@ -605,8 +625,9 @@ export function applySheetOpsToSnapshot(
     added_rows.push(rowId);
     const key = `row_add:${rowId}`;
     changedKeys.push(key);
+    if (!display) continue;
     const idx = nextRowIdx.get(rowId) ?? 0;
-    entries[key] = {
+    display.entries[key] = {
       kind: 'row_add',
       key,
       rowId,
@@ -632,8 +653,9 @@ export function applySheetOpsToSnapshot(
     });
     const key = `row_del:${rowId}`;
     changedKeys.push(key);
+    if (!display) continue;
     const idx = baseRowIdx.get(rowId) ?? 0;
-    entries[key] = {
+    display.entries[key] = {
       kind: 'row_del',
       key,
       rowId,
@@ -652,8 +674,9 @@ export function applySheetOpsToSnapshot(
     before_col_meta[colId] = null;
     const key = `col_add:${colId}`;
     changedKeys.push(key);
+    if (!display) continue;
     const idx = nextColIdx.get(colId) ?? 0;
-    entries[key] = {
+    display.entries[key] = {
       kind: 'col_add',
       key,
       colId,
@@ -681,8 +704,9 @@ export function applySheetOpsToSnapshot(
     });
     const key = `col_del:${colId}`;
     changedKeys.push(key);
+    if (!display) continue;
     const idx = baseColIdx.get(colId) ?? 0;
-    entries[key] = {
+    display.entries[key] = {
       kind: 'col_del',
       key,
       colId,
@@ -701,8 +725,9 @@ export function applySheetOpsToSnapshot(
     after_hashes[`col_meta:${colId}`] = colMetaHash(afterMeta);
     const key = `col_meta:${colId}`;
     changedKeys.push(key);
+    if (!display) continue;
     const idx = nextColIdx.get(colId) ?? 0;
-    entries[key] = {
+    display.entries[key] = {
       kind: 'col_meta',
       key,
       colId,
@@ -726,11 +751,12 @@ export function applySheetOpsToSnapshot(
     after_hashes[ck] = cellHash(afterRaw ?? null);
     cellKeysTouched.push(ck);
 
-    const rIdx = nextRowIdx.get(parsed.rowId) ?? baseRowIdx.get(parsed.rowId) ?? 0;
-    const cIdx = nextColIdx.get(parsed.colId) ?? baseColIdx.get(parsed.colId) ?? 0;
     const key = `cell:${ck}`;
     changedKeys.push(key);
-    entries[key] = {
+    if (!display) continue;
+    const rIdx = nextRowIdx.get(parsed.rowId) ?? baseRowIdx.get(parsed.rowId) ?? 0;
+    const cIdx = nextColIdx.get(parsed.colId) ?? baseColIdx.get(parsed.colId) ?? 0;
+    display.entries[key] = {
       kind: 'cell',
       key,
       rowId: parsed.rowId,
@@ -738,8 +764,8 @@ export function applySheetOpsToSnapshot(
       cellRef: formatA1Ref(rIdx, cIdx),
       beforeRaw: beforeRaw ?? null,
       afterRaw: afterRaw ?? null,
-      beforeDisplay: shownValue(baseComputed, ck),
-      afterDisplay: shownValue(nextComputed, ck),
+      beforeDisplay: shownValue(display.before, ck),
+      afterDisplay: shownValue(display.after, ck),
       baseHash: cellHash(beforeRaw ?? null),
     };
   }
@@ -766,11 +792,6 @@ export function applySheetOpsToSnapshot(
       deleted_cols,
       before_col_meta,
       formula_rewrites,
-    },
-    suggestionPayload: {
-      format: 'sheet.v1',
-      changedKeys,
-      entries,
     },
     cellKeysTouched,
   };
@@ -935,7 +956,7 @@ export async function applySheetEditDirect(i: {
       },
       mutate: (ydoc) => {
         const base = yDocToSnapshot(ydoc);
-        const applied = applySheetOpsToSnapshot(base, i.ops, i.actionId);
+        const applied = applySheetOpsForWrite(base, i.ops, i.actionId);
         if (applied.changedKeys.length === 0) {
           throw new SheetEditRefused('NOTHING_TO_APPLY', 'The requested operations made no changes to the spreadsheet');
         }

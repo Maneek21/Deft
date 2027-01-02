@@ -94,7 +94,7 @@ export async function workspacePlanImport(
     return { ...created, idempotent: false };
   });
 
-  await raiseApprovalAttention(ctx.org_id, queued.id);
+  await raiseApprovalAttention(ctx.org_id, queued.id, queued.idempotent ? 'existing' : 'new');
   return textResult({
     status: queued.approval_status,
     action_id: queued.id,

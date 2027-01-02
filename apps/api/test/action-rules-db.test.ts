@@ -17,7 +17,7 @@ import pg from 'pg';
 import { visibleCaptureActionSql } from '../src/lib/agent-action-visibility.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from '../src/lib/defty-identity.js';
 import { POST_MESSAGES_ONLY_MARKER } from '../src/lib/agent-posting-only.js';
-import { contentVisibleByReader, readActionContentAnswers } from '../src/lib/action-content.js';
+import { contentVisibleByReader, previewContentByReader, readActionContentAnswers } from '../src/lib/action-content.js';
 import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { actionContentVisibleSql, moduleActionCandidateSql, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
 import { ONE_SNAPSHOT, readActionRuleScope, type ActionRuleScope } from '../src/lib/agent-action-rule-scope.js';
@@ -292,8 +292,15 @@ test('asked of the actions a list has read, for one reader or for several togeth
   for (const role of new Set(readers.map((reader) => reader.role))) {
     const alike = readers.filter((reader) => reader.role === role);
     const together = await contentVisibleByReader({ org_id: org, role }, alike.map((reader) => id(reader.name)), ids);
+    // Deliberately different subsets, including overlap and gaps. Returning
+    // a full cross product or swapping readers must change at least one set.
+    const pairs = alike.flatMap((reader, index) => ids.filter((_, n) => (n + index) % 3 !== 0)
+      .map((action) => ({ reader_id: id(reader.name), id: action })));
+    const previews = await previewContentByReader({ org_id: org, role }, pairs);
     for (const reader of alike) {
       const then = await answers(reference.actionContentVisibleSql(role, optionsOf(reader)));
+      const expected = new Set(pairs.filter((p) => p.reader_id === id(reader.name) && then.get(p.id) === true).map((p) => p.id));
+      assert.deepEqual(previews.get(id(reader.name)), expected, `preview pairs for ${reader.name}`);
       const alone = await db.transaction((tx) => readActionContentAnswers(tx, { id: id(reader.name), org_id: org, role }, ids), ONE_SNAPSHOT);
       const [one, all] = [new Map([...alone].map(([action, answer]) => [action, answer.visible])), new Map(ids.map((action) => [action, together.get(id(reader.name))!.has(action)]))];
       assert.deepEqual([differing(one, then).slice(0, 3), differing(all, then).slice(0, 3)], [[], []], reader.name);

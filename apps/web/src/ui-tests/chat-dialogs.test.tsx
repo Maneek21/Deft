@@ -29,7 +29,7 @@ before(async () => {
       import { SpaceMembersPanel } from './src/components/space-members-panel';
       import { ForwardDialog } from './src/components/forward-dialog';
       const Forward = (props) => <ForwardDialog messageId="m9" spaces={window.__spaces ?? [{ id: 'a', name: 'orchard' }, { id: 'b', name: 'garden' }]} {...props} />;
-      const Members = (props) => <SpaceMembersPanel spaceId="s1" spaceName="launch" spaceType={window.__type ?? 'public'} {...props} />;
+      const Members = (props) => <SpaceMembersPanel spaceId="s1" spaceName="launch" spaceType={window.__type ?? 'public'} agentToAdd={window.__agentToAdd ?? null} {...props} />;
       const all = { Forward, Members, CreateSpaceModal, BrowseSpacesModal, CreateDmModal, SavedMessages, ScheduledPanel };
       const none = () => {};
       function Page({ name }) {
@@ -309,6 +309,50 @@ test('170: only who made the channel or the group message is offered to remove s
   const other = await open(t, 'Members', members, { __creator: false });
   await other.until(() => /Rahul Mehta/.test(other.text()), 'the members');
   assert.equal(other.buttons().some((button) => /^Remove /.test(button.getAttribute('aria-label') ?? '')), false);
+});
+
+test('agent_conversation uses the fresh group conversation button, blocks in-place agentToAdd, and leaves public/private normal', async (t) => {
+  const answers: Record<string, Answer> = {
+    'GET /api/spaces/s1/members': { body: [{ id: 'u-priya', name: 'Priya Shah', kind: 'human' }, { id: 'u-forge', name: 'Forge', kind: 'agent' }] },
+    'GET /api/members': {
+      body: [
+        { id: 'u-priya', name: 'Priya Shah', kind: 'human', role: 'owner' },
+        { id: 'u-forge', name: 'Forge', kind: 'agent', role: 'member' },
+        { id: 'u-scout', name: 'Scout', kind: 'agent', role: 'member' },
+        { id: 'u-rahul', name: 'Rahul Mehta', kind: 'human', role: 'member' },
+      ],
+    },
+    'POST /api/spaces': { status: 201, body: { id: 'group-new', type: 'group_dm', name: 'Priya Shah, Forge, Scout' } },
+  };
+  const dialogs = (w: any) => [...w.document.querySelectorAll('[role="dialog"]')] as any[];
+
+  // 1. agent_conversation with suggested agentToAdd: never opens in-place disclosure, shows fresh group button (not Add members),
+  //    and clicking through starts a new group_dm with zero POST /api/spaces/s1/members.
+  const conv = await open(t, 'Members', answers, { __type: 'agent_conversation', __agentToAdd: 'u-scout' });
+  await conv.until(() => /Forge/.test(conv.text()), 'conversation members loaded');
+  await conv.wait(60);
+  assert.equal(dialogs(conv.window).length, 1, 'agentToAdd must not open an in-place add disclosure on agent_conversation');
+  assert.equal(conv.button('Add members'), undefined, 'agent_conversation must not show Add members');
+  const startGroup = conv.button('Start a new group DM with these people');
+  assert.ok(startGroup, 'agent_conversation shows the fresh group conversation button');
+  startGroup.click();
+  await conv.until(() => dialogs(conv.window).length === 2 && /New message/.test(dialogs(conv.window)[1].textContent), 'CreateDmModal opens');
+  const dmDialog = () => dialogs(conv.window)[1];
+  await conv.until(() => [...dmDialog().querySelectorAll('button')].some((b: any) => b.textContent.includes('Scout')), 'members loaded in CreateDmModal');
+  [...dmDialog().querySelectorAll('button')].find((b: any) => b.textContent.includes('Scout')).click();
+  await conv.until(() => [...dmDialog().querySelectorAll('button')].some((b: any) => b.textContent.includes('Start group DM (2)')), 'CTA updates for 2 recipients');
+  [...dmDialog().querySelectorAll('button')].find((b: any) => b.textContent.includes('Start group DM (2)')).click();
+  await conv.until(() => conv.window.went === 'group-new', 'new group conversation created');
+  assert.equal(conv.asked.includes('POST /api/spaces'), true, 'created a fresh group conversation');
+  assert.deepEqual(JSON.parse(JSON.stringify(conv.window.__deftLastPost)), { type: 'group_dm', name: 'Priya Shah, Forge, Scout', user_ids: ['u-forge', 'u-scout'] });
+  assert.equal(conv.asked.includes('POST /api/spaces/s1/members'), false, 'must never POST to existing agent_conversation members');
+
+  // 2. public and private rooms still show Add members and still open in-place agent disclosure when agentToAdd is set.
+  for (const roomType of ['public', 'private'] as const) {
+    const normal = await open(t, 'Members', answers, { __type: roomType, __agentToAdd: 'u-scout' });
+    await normal.until(() => dialogs(normal.window).length === 2 && /Add Scout to #launch\?/.test(dialogs(normal.window)[1].textContent), `${roomType} still opens agentToAdd disclosure`);
+    assert.ok(normal.button('Add members'), `${roomType} still shows Add members`);
+  }
 });
 
 test('removing a guest shows first which tasks still name them; what could not be read does not stop it', async (t) => {

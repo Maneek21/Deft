@@ -43,6 +43,10 @@ before(async () => {
   await chain(elsewhere, 'away', LINKS + 1);
   await chain(project, 'here', TASKS);
   await chain(brought, 'file', TASKS);
+  // Earlier fixtures can leave a large primary index with statistics for just
+  // a couple of rows. Refresh the task estimates so each id lookup costs what
+  // it would after a fresh import. Leave the links and join settings alone.
+  await fx.client.query('ANALYZE tasks (id)');
   // The guest is in the room the project belongs to, and one of its tasks is kept from them.
   await fx.client.query('INSERT INTO project_spaces(id, project_id, space_id) VALUES ($1, $1, $2)', [project, fx.spaces.team]);
   await fx.client.query(`UPDATE tasks SET metadata = '{"visibility":"restricted"}' WHERE id = $1`, [`here-${run}-${KEPT}`]);

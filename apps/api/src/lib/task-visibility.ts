@@ -105,12 +105,14 @@ export function namedTaskProjectIdsSql(userId: string, orgId: string): SQL {
 }
 
 /** The task's project is linked to a space of the task's workspace that `userId` is a member of. Never NULL. */
-function taskInRoomOfSql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
-  return sql`COALESCE((SELECT true FROM ${projectSpaces} member_link
+function taskInRoomOfSql(userId: string | SQLWrapper, task: TaskVisibilityColumns, knownOrgId?: string): SQL {
+  const rooms = sql`FROM ${projectSpaces} member_link
         JOIN ${spaceMembers} member_space_member
           ON member_space_member.space_id = member_link.space_id AND member_space_member.user_id = ${userId}
-        JOIN ${spaces} member_space ON member_space.id = member_link.space_id AND member_space.org_id = ${task.orgId}
-        WHERE member_link.project_id = ${task.projectId} LIMIT 1), false)`;
+        JOIN ${spaces} member_space ON member_space.id = member_link.space_id AND member_space.org_id = ${knownOrgId ?? task.orgId}`;
+  // For a batch in one workspace PostgreSQL can read the matching projects once.
+  if (knownOrgId !== undefined) return sql`COALESCE(${task.projectId} IN (SELECT member_link.project_id ${rooms}), false)`;
+  return sql`COALESCE((SELECT true ${rooms} WHERE member_link.project_id = ${task.projectId} LIMIT 1), false)`;
 }
 
 /**
@@ -191,12 +193,23 @@ export function visibleTaskSql(userId: string | SQLWrapper, task: TaskVisibility
  * one of its project rooms. Never NULL.
  */
 export function visibleTaskOnceSql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
+  const leads = sql`COALESCE((SELECT true FROM ${projects} led_project
+    WHERE led_project.id = ${task.projectId} AND led_project.lead_id = ${userId}), false)`;
+  return taskAccessSql(userId, task, leads);
+}
+
+/** The same rule for a batch of tasks joined to projects in one workspace. */
+export function visibleTaskBatchSql(userId: string, orgId: string): SQL {
+  return sql`(${tasks.org_id} = ${orgId} AND ${taskAccessSql(userId, TABLE_COLUMNS, eq(projects.lead_id, userId), orgId)})`;
+}
+
+function taskAccessSql(userId: string | SQLWrapper, task: TaskVisibilityColumns, leads: SQL, knownOrgId?: string): SQL {
+  const org = knownOrgId === undefined ? task.orgId : sql`${knownOrgId}`;
   const unrestricted = sql`coalesce(${task.metadata}->>'visibility', 'org') != 'restricted'`;
   return sql`COALESCE(((${unrestricted}
-      AND (${fullWorkspaceViewSql(userId, task.orgId)} OR ${taskInRoomOfSql(userId, task)}))
+      AND (${fullWorkspaceViewSql(userId, org)} OR ${taskInRoomOfSql(userId, task, knownOrgId)}))
     OR ${taskNamesUserSql(userId, task)}
-    OR COALESCE((SELECT true FROM ${projects} led_project
-      WHERE led_project.id = ${task.projectId} AND led_project.lead_id = ${userId}), false)), false)`;
+    OR ${leads}), false)`;
 }
 
 /**

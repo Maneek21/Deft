@@ -920,6 +920,19 @@ test('re-checking 5,000 exported hours entries never holds each entry against ev
     pg.Client.prototype.query = orig;
   }
 
+  const page = readQueries.find(stmt => stmt.values.some(v => Array.isArray(v) && v.length === 1000));
+  assert.ok(page, 'captured an export page');
+  // Without statistics a project-first join can rescan the entire list of
+  // requested entries for every task. The page must be bounded before joining.
+  const plan = (await q(`EXPLAIN (FORMAT JSON) ${page.text}`, page.values))[0]['QUERY PLAN'][0].Plan;
+  type Node = { 'Node Type': string; 'Relation Name'?: string; 'Join Type'?: string; Plans?: Node[] };
+  const bounded = (node: Node, limited = false): boolean => {
+    if (node['Relation Name'] === 'task_time_entries') return limited;
+    // A limit on the joined result cannot prevent repeated entry lookups.
+    const inputLimited = node['Node Type'] === 'Limit' || (limited && !node['Join Type']);
+    return node.Plans?.some(child => bounded(child, inputLimited)) ?? false;
+  };
+  assert.ok(bounded(plan), 'read only the requested page before joining tasks');
   assert.ok(readQueries.length > 0, 'captured reading queries');
   assert.ok(recheckQuery !== null, 'captured unnest end re-check query');
   const recheck = recheckQuery as { text: string; values: unknown[] };

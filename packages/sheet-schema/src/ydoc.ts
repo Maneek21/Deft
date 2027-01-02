@@ -450,6 +450,12 @@ export function removeNullCharacters(doc: Y.Doc, origin?: unknown): void {
 }
 
 export function validateSheetYDoc(doc: Y.Doc, options: { allowOverCellCap?: boolean } = {}): { populatedCells: number } {
+  const snapshot = readValidatedSheet(doc, options);
+  return { populatedCells: Object.keys(snapshot.cells).length };
+}
+
+/** Check all stored values, including deleted rows and columns, then read the current sheet once. */
+export function readValidatedSheet(doc: Y.Doc, options: { allowOverCellCap?: boolean } = {}): SheetSnapshotV1 {
   for (const [rootKey, sharedType] of doc.share.entries()) {
     if (ALLOWED_SHEET_ROOT_KEYS.has(rootKey)) continue;
     // Reject any non-allowlisted shared type that holds content (e.g. TipTap XmlFragment or rogue map).
@@ -509,8 +515,7 @@ export function validateSheetYDoc(doc: Y.Doc, options: { allowOverCellCap?: bool
     normalizeCellRawValue(val);
   });
 
-  const snap = yDocToSheet(doc, options);
-  return { populatedCells: Object.keys(snap.cells).length };
+  return yDocToSheet(doc, options);
 }
 
 /** Builds a fresh Y.Doc from a validated `SheetSnapshotV1`. */

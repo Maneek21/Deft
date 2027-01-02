@@ -4,6 +4,7 @@ import { approvalReviewFacts } from '../lib/approval-review-facts.js';
 import { Hono } from 'hono';
 import { and, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { ensureFallbackActionApprovers } from '../lib/action-fallback-approvers.js';
 import { withContentVisible } from '../lib/action-content.js';
 import { redactActionContent } from '../lib/module-action-visibility.js';
 import {
@@ -148,7 +149,7 @@ async function hydrateApprovals(
   const theseActions = and(inArray(agentActions.id, actionIds), eq(agentActions.org_id, viewer.org_id));
   // The review gate planned only for the kinds of these actions, read on the
   // snapshot it runs on (lib/agent-action-review-gate.ts, ReviewGateScope).
-  const actions = (await withContentVisible(viewer, await db.transaction(async (tx) => tx
+  const rawActions = await db.transaction(async (tx) => tx
     .select({
       id: agentActions.id,
       user_id: agentActions.user_id,
@@ -170,7 +171,14 @@ async function hydrateApprovals(
     .where(and(
       theseActions,
       currentApprovalRecipientSql(viewer.id, await readReviewGateScope(tx, sql`FROM ${agentActions} WHERE ${theseActions}`)),
-    )), { isolationLevel: 'repeatable read', accessMode: 'read only' }))).map((action) =>
+    )), { isolationLevel: 'repeatable read', accessMode: 'read only' });
+  const pendingFallbackIds = rawActions
+    .filter((action) => action.approval_status === 'pending' && action.approval_tier !== 'auto')
+    .map((action) => action.id);
+  if (pendingFallbackIds.length > 0) {
+    await ensureFallbackActionApprovers(viewer, pendingFallbackIds);
+  }
+  const actions = (await withContentVisible(viewer, rawActions)).map((action) =>
       // D-003 last, so it always wins, as on the other lists.
       redactActionContent(documentTextParamsForViewer(action, viewer.id)));
   // Whether this viewer may approve or reject, as the approve and reject routes

@@ -510,6 +510,9 @@ async function delayedFirstSave(reopen: boolean) {
       await sent;
       await tab.goForward();
       await field.waitFor();
+      assert.equal(await field.inputValue(), 'First save', 'Forward shows the title before the save answers');
+      await field.click();
+      await field.blur();
     } else {
       await field.blur();
       await sent;
@@ -539,6 +542,43 @@ async function delayedFirstSave(reopen: boolean) {
     await context.close();
   }
 }
+
+test('document title: Forward warns when the pending rename fails and allows a retry', async () => {
+  const doc: DocRecord = { id: 'doc-1', kind: 'document', title: 'Original', role: 'edit', live: true, driveId: 'd1' };
+  const { context, tab, navigateTo, waitForPatchResponse } = await openHarness({ 'doc-1': doc });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await navigateTo(doc.id);
+    const field = tab.getByRole('textbox', { name: 'Document title' });
+    await field.fill('My rename');
+    let first = true;
+    await tab.route('**/api/documents/doc-1', async (route: any) => {
+      if (first && route.request().method() === 'PATCH') {
+        first = false;
+        await gate;
+        return route.fulfill({ status: 400, json: { error: 'Rename refused', code: 'VALIDATION_ERROR' } });
+      }
+      return route.fallback();
+    });
+    const sent = tab.waitForRequest((req: any) => req.method() === 'PATCH');
+    await tab.goBack();
+    await tab.getByTestId('drive-page').waitFor();
+    await sent;
+    await tab.goForward();
+    assert.equal(await field.inputValue(), 'My rename');
+    release();
+    await tab.getByText(/Rename refused/).waitFor();
+    const saved = waitForPatchResponse(doc.id, 'My rename');
+    await field.click();
+    await field.blur();
+    await saved;
+    assert.equal(doc.title, 'My rename');
+  } finally {
+    release();
+    await context.close();
+  }
+});
 
 test('document title: genuinely external server rename still updates the field and clears local draft', async () => {
   const docs: Record<string, DocRecord> = {
@@ -624,8 +664,11 @@ test('document title: editing resumes with the title already read during a save'
     const field = tab.getByRole('textbox', { name: 'Document title' });
     const readTitle = (title: string) => tab.waitForFunction((expected: string) =>
       document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document title"]')?.defaultValue === expected, title);
+    // The field shows the new title before the save is done. Let it finish, so that only the second save is held below.
+    const firstSaved = waitForPatchResponse(doc.id, 'First');
     await field.fill('First');
     await field.blur();
+    await firstSaved;
     await readTitle('First');
 
     // The document update arrives while the second response is still in transit.
@@ -656,6 +699,62 @@ test('document title: editing resumes with the title already read during a save'
     assert.deepEqual(patches.map((p) => p.title), ['First', 'Second']);
   } finally {
     release();
+    await context.close();
+  }
+});
+
+test('document title: text typed while a refresh reaches the field is kept', async () => {
+  const doc: DocRecord = { id: 'doc-1', kind: 'document', title: 'Initial', role: 'edit', live: true, driveId: 'd1' };
+  const { context, tab, navigateTo } = await openHarness({ 'doc-1': doc });
+  try {
+    await navigateTo(doc.id);
+    await tab.getByRole('textbox', { name: 'Document title' }).waitFor();
+    await tab.evaluate('globalThis.__name = (f) => f'); // tsx wraps the functions below in this helper
+    // Types a few tasks later each time after the saved title was read again, to meet every step of the update.
+    // Every other time the field is left at once, which saves the text instead of keeping it as a draft.
+    const lost = await tab.evaluate(async () => {
+      const field = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document title"]')!;
+      const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      const type = (text: string) => { setValue.call(field(), text); field().dispatchEvent(new InputEvent('input', { bubbles: true })); };
+      const blur = () => field().dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+      const nextTask = () => new Promise<void>((resolve) => { const c = new MessageChannel(); c.port1.onmessage = () => resolve(); c.port2.postMessage(0); });
+      const send = window.fetch;
+      const reads = new Map<string, () => void>();
+      window.fetch = async (input, init) => {
+        const response = await send(input, init);
+        const url = input instanceof Request ? input.url : String(input);
+        if ((init?.method ?? 'GET') === 'GET' && url.endsWith('/api/documents/doc-1')) {
+          const { document: read } = await response.clone().json() as { document: { title: string } };
+          reads.get(read.title)?.();
+        }
+        return response;
+      };
+      const readOf = (title: string) => new Promise<void>((resolve) => { reads.set(title, resolve); });
+      const gone: string[] = [];
+      for (let round = 0; round < 32; round++) {
+        const [saved, typed] = [`Saved ${round}`, `Typed ${round}`];
+        const savedRead = readOf(saved);
+        type(saved);
+        blur();
+        await savedRead;
+        for (let i = 0; i < round % 16 >> 1; i++) await nextTask();
+        let done = false;
+        const typedRead = readOf(typed).then(() => { done = true; });
+        type(typed);
+        if (round % 2) blur();
+        for (let i = 0; i < 10 && !done; i++) {
+          if (field().value !== typed) { gone.push(`${typed} became ${field().value}`); type(typed); }
+          await pause(4);
+        }
+        blur();
+        await typedRead;
+      }
+      return gone;
+    });
+    assert.deepEqual(lost, []);
+    assert.equal(doc.title, 'Typed 31');
+  } finally {
     await context.close();
   }
 });

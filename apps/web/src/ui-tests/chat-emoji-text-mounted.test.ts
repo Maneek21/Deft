@@ -867,7 +867,7 @@ async function mountPage(t: TestContext, options: MountOptions = {}) {
   return { page, pageErrors };
 }
 
-test('shortcode helpers enforce word boundaries, exact-case matching, max cap, and human non-forwarded eligibility', async (t) => {
+test('shortcode helpers enforce word boundaries, exact-case matching, max cap, and eligibility for people and agents', async (t) => {
   const { page, pageErrors } = await mountPage(t);
   const res = await evalBounded(page, (fox: typeof FOX_V1) => {
     const h = (window as any).__emojiTextHelpers;
@@ -911,9 +911,9 @@ test('shortcode helpers enforce word boundaries, exact-case matching, max cap, a
   assert.deepEqual(res.capped, ['E:ce-fox-v1', 'E:ce-fox-v1', ':party_fox:']);
   assert.deepEqual(res.eligible, {
     human: true,
-    agentKind: false,
-    agentFlag: false,
-    agentMeta: false,
+    agentKind: true,
+    agentFlag: true,
+    agentMeta: true,
     webhook: false,
     forwardedMeta: false,
     forwardedMd: false,
@@ -1167,12 +1167,12 @@ test('HTML and Markdown render exact-case :party_fox: inline via deduplicated au
   assert.deepEqual(pageErrors, []);
 });
 
-test('agent and forwarded messages leave :party_fox: literal and trigger zero /api/emoji or image fetches', async (t) => {
+test('forwarded messages and system notes leave :party_fox: literal and trigger zero /api/emoji or image fetches', async (t) => {
   let apiHits = 0;
   let imageHits = 0;
   const baseMessages = [
-    { id: 'm-defty', mode: 'thread', forceContext: true, user_id: 'u-defty', user_kind: 'agent', content: 'Agent reply :party_fox:' },
-    { id: 'm-agent', mode: 'thread', forceContext: true, user_id: 'u-bot', user_kind: 'agent', content: '<p>Connected agent :party_fox:</p>', metadata: { is_agent_reply: true } },
+    { id: 'm-note', mode: 'thread', user_id: 'u-bot', user_kind: 'agent', content: 'Note :party_fox:', metadata: { kind: 'system_note' } },
+    { id: 'm-webhook', mode: 'thread', user_id: 'u-hook', user_kind: 'system', content: 'Webhook :party_fox:' },
     { id: 'm-fwd-human', mode: 'thread', forceContext: true, user_id: 'u-member', user_kind: 'human', content: '<blockquote><p>Human :party_fox:</p></blockquote><p><em>Forwarded from #general</em></p>', metadata: { forwarded: true } },
     { id: 'm-fwd-answer', mode: 'thread', forceContext: true, user_id: 'u-member', user_kind: 'human', content: '<blockquote>Answer :party_fox:</blockquote><p><em>Forwarded from Defty</em></p>', metadata: { forwarded: true, forwarded_answer: true } },
   ];
@@ -1192,16 +1192,16 @@ test('agent and forwarded messages leave :party_fox: literal and trigger zero /a
   });
 
   await waitForFrames(page);
-  assert.equal(apiHits, 0, 'zero catalog fetches for agent and forwarded messages');
-  assert.equal(imageHits, 0, 'zero image fetches for agent and forwarded messages');
+  assert.equal(apiHits, 0, 'zero catalog fetches for excluded messages');
+  assert.equal(imageHits, 0, 'zero image fetches for excluded messages');
   const check = await evalBounded(page, () => ({
     imgs: document.querySelectorAll('[data-testid="messages"] img').length,
-    texts: ['m-defty', 'm-agent', 'm-fwd-human', 'm-fwd-answer'].map((id) => document.querySelector(`[data-msg-id="${id}"]`)?.textContent || ''),
+    texts: ['m-note', 'm-webhook', 'm-fwd-human', 'm-fwd-answer'].map((id) => document.querySelector(`[data-msg-id="${id}"]`)?.textContent || ''),
   }));
   assert.equal(check.imgs, 0);
   for (const text of check.texts) assert.ok(text.includes(':party_fox:'), `expected literal :party_fox: in "${text}"`);
 
-  // Even when a human message loads the catalog into the room, agent & forwarded ThreadMessageContent rows still stay literal with zero image fetches of their own.
+  // Even when a human message loads the catalog into the room, excluded rows still stay literal with zero image fetches of their own.
   await evalBounded(page, (msgs: unknown[]) => (window as any).__harness.setMessages(msgs), [
     ...baseMessages,
     { id: 'm-human', mode: 'thread', user_id: 'u-member', user_kind: 'human', content: '<p>Human :party_fox:</p>' },
@@ -1210,7 +1210,7 @@ test('agent and forwarded messages leave :party_fox: literal and trigger zero /a
   await waitForFrames(page);
   assert.equal(imageHits, 1, 'only the single human message fetched the emoji image');
   const afterMixed = await evalBounded(page, () =>
-    ['m-defty', 'm-agent', 'm-fwd-human', 'm-fwd-answer'].map((id) => ({
+    ['m-note', 'm-webhook', 'm-fwd-human', 'm-fwd-answer'].map((id) => ({
       id,
       imgs: document.querySelectorAll(`[data-msg-id="${id}"] img`).length,
       text: document.querySelector(`[data-msg-id="${id}"]`)?.textContent || '',
@@ -1237,6 +1237,7 @@ test('deleting :party_fox:, demoting role to guest, or switching session unmount
       scope: 'org-1:u-member:s1:1',
       user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' },
       messages: [
+        { id: 'm-reply', mode: 'thread', user_id: 'u-defty', user_kind: 'agent', content: 'Reply :party_fox:' },
         { id: 'm-html', mode: 'html', user_id: 'u-member', user_kind: 'human', content: '<p>See <span data-deft-ref-kind="person" data-deft-ref-id="p-jonah">@Person</span> with :party_fox: today</p>' },
         { id: 'm-md', mode: 'markdown', user_id: 'u-member', user_kind: 'human', content: 'See [[deft:person:p-jonah]] with :party_fox: today' },
       ],
@@ -1261,7 +1262,7 @@ test('deleting :party_fox:, demoting role to guest, or switching session unmount
   const waitInlineLoaded = () => page.waitForFunction(() => {
     const imgs = [...document.querySelectorAll('[data-testid="messages"] img[alt=":party_fox:"]')];
     const refs = [...document.querySelectorAll('[data-testid="messages"] [data-deft-ref-kind="person"]')];
-    return imgs.length === 2 && imgs.every((i) => i.getAttribute('src')?.startsWith('blob:')) && refs.every((r) => r.textContent?.includes('@Jonah :party_fox:'));
+    return imgs.length === 3 && imgs.every((i) => i.getAttribute('src')?.startsWith('blob:')) && refs.every((r) => r.textContent?.includes('@Jonah :party_fox:'));
   });
   const assertRestoredAndRevoked = async (label: string, expectedRefLabels: readonly string[] = ['@Jonah :party_fox:']) => {
     const expectedTexts = expectedRefLabels.map((ref) => `See ${ref} with :party_fox: today`);
@@ -1275,6 +1276,7 @@ test('deleting :party_fox:, demoting role to guest, or switching session unmount
         && mounts === 0
         && expected.includes(htmlText)
         && expected.includes(mdText)
+        && document.querySelector('[data-msg-id="m-reply"] .message-content')?.textContent === 'Reply :party_fox:'
         && spies.createdUrls.length > 0
         && spies.revokedUrls.length === spies.createdUrls.length;
     }, expectedTexts);
@@ -2685,6 +2687,47 @@ async function copyAndPasteIntoComposer(
   });
 }
 
+for (const surface of ['room', 'thread'] as const) {
+  test(`team emoji in ${surface} messages from Defty, connected agents and older agent replies`, async (t) => {
+    const parent = makeRoomMessage('root', 'Start', 0, { reply_count: 3 });
+    const parent_id = surface === 'thread' ? parent.id : null;
+    const messages = [
+      makeRoomMessage('defty', 'Hello :party_fox: `:party_fox:` :not_in_catalog:', 1, {
+        parent_id, user_id: 'u-defty', user_kind: 'agent',
+      }),
+      makeRoomMessage('agent', '<p>Done :party_fox: <code>:party_fox:</code></p>', 2, {
+        parent_id, user_id: 'u-bot', user_kind: 'agent', metadata: { is_agent_reply: true },
+      }),
+      makeRoomMessage('legacy', 'Reply :party_fox: :Party_Fox:', 3, {
+        parent_id, user_id: 'u-legacy', user_kind: null, metadata: { is_agent_reply: true },
+      }),
+    ];
+    const threadParent = surface === 'thread' ? parent : undefined;
+    const { page, pageErrors } = await mountPage(t, {
+      initConfig: { surface, threadParent },
+      onApiRoute: createRoomThreadRouteHandler({
+        messages: threadParent ? [parent] : messages,
+        threadParent,
+        threadReplies: threadParent ? messages : [],
+        posted: [],
+      }),
+    });
+    const row = (id: string) => page.locator(
+      surface === 'room' ? `[data-message-id="${id}"]` : `[data-thread-reply="${id}"]`,
+    );
+    for (const msg of messages) {
+      await row(msg.id).locator('img[alt=":party_fox:"][src^="blob:"]').waitFor();
+      assert.equal(await row(msg.id).locator('[data-custom-emoji]').count(), 1);
+    }
+    for (const id of ['defty', 'agent']) {
+      assert.equal(await textContentBounded(row(id).locator('code')), ':party_fox:');
+    }
+    assert.match(await textContentBounded(row('defty')) ?? '', /:not_in_catalog:/);
+    assert.match(await textContentBounded(row('legacy')) ?? '', /:Party_Fox:/);
+    assert.deepEqual(pageErrors, []);
+  });
+}
+
 test('copy, paste, and send preserves "Copy :party_fox: tail" in both a room (SpaceChat) and a thread (ThreadPanel)', async (t) => {
   // 1. Real SpaceChat room.
   const roomPosted: Array<{ content: string; parent_id?: string }> = [];
@@ -2822,6 +2865,7 @@ test('failed-to-load inline custom emoji (403, 404, 429, 500, network error) fal
         showComposer: true,
         composerCustomEmoji: true,
         messages: [
+          { id: 'm-agent-fail', mode: 'thread', user_id: 'u-defty', user_kind: 'agent', content: 'Reply :party_fox: here' },
           { id: 'm-fail', mode: 'html', user_id: 'u-member', user_kind: 'human', content: '<p>Fail :party_fox: here</p>' },
         ],
         reactions: [{ emoji: 'custom:ce-fox-v1', count: 1, users: ['u-member'] }],
@@ -2842,7 +2886,9 @@ test('failed-to-load inline custom emoji (403, 404, 429, 500, network error) fal
       const msgImgs = msg?.querySelectorAll('img').length ?? -1;
       const msgUnavailable = msg?.querySelectorAll('[aria-label="Unavailable emoji"]').length ?? -1;
       const rxUnavailable = document.querySelectorAll('[data-testid="reactions"] [aria-label="Unavailable emoji"]').length;
-      return msg?.textContent === 'Fail :party_fox: here' && msgImgs === 0 && msgUnavailable === 0 && rxUnavailable === 1;
+      const reply = document.querySelector('[data-msg-id="m-agent-fail"] .message-content');
+      return reply?.textContent === 'Reply :party_fox: here' && !reply.querySelector('img')
+        && msg?.textContent === 'Fail :party_fox: here' && msgImgs === 0 && msgUnavailable === 0 && rxUnavailable === 1;
     });
 
     await selectNodeContents(page, '[data-msg-id="m-fail"] p');

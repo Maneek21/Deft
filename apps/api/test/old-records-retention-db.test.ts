@@ -167,6 +167,75 @@ test('nothing outside the list is deleted: every other table has the same rows b
   assert.deepEqual(await count(), earlier);
 });
 
+test('records of what AI agents did stay intact regardless of age', { skip }, async () => {
+  const old = monthsAgo(18);
+  const taskId = randomUUID();
+  const actionParams = { title: 'Prepare quarterly review', priority: 'p1' };
+  const actionResult = { task_id: taskId, status: 'created' };
+  const auditAfter = { title: 'Prepare quarterly review', status: 'todo' };
+  const toolMeta = { task_id: taskId, duration_ms: 42 };
+  const receiptSignature = 'a'.repeat(64);
+  let actionId = '', receiptId = '', auditId = '', toolAuditId = '', oldNoticeId = '';
+
+  try {
+    actionId = await add('agent_actions', {
+      org_id: fx.orgId, user_id: ann, agent_employee_id: agent, source: 'native', action: 'create_task',
+      params: JSON.stringify(actionParams), result: JSON.stringify(actionResult),
+      approval_tier: 'quick', approval_status: 'approved', approved_at: old, approved_by_user_id: ann,
+      executed_at: old, created_at: old, updated_at: old,
+    });
+    receiptId = await add('action_receipts', {
+      org_id: fx.orgId, action_id: actionId, employee_id: agent, proposer: 'employee', proposer_id: agent,
+      approver_id: ann, decision: 'approved', decision_reason: 'Approved in review', action_name: 'create_task',
+      action_params_json: JSON.stringify(actionParams), result_json: JSON.stringify(actionResult),
+      signature_hmac: receiptSignature, signed_at: old, created_at: old, updated_at: old,
+    });
+    auditId = await add('audit_log', {
+      org_id: fx.orgId, actor_type: 'agent', actor_id: agent, action: 'task.created',
+      entity_type: 'task', entity_id: taskId, after_state: JSON.stringify(auditAfter),
+      metadata: JSON.stringify({ action_id: actionId, source: 'agent_action' }), created_at: old,
+    });
+    toolAuditId = await add('agent_mcp_call_audit', {
+      org_id: fx.orgId, employee_id: agent, tool_name: 'create_task', success: true, error: null,
+      metadata: JSON.stringify({ ...toolMeta, action_id: actionId }), created_at: old, updated_at: old,
+    });
+    oldNoticeId = await add('notifications', {
+      org_id: fx.orgId, user_id: ann, type: 'task_updated', title: 'Old read notice',
+      is_read: true, created_at: old, updated_at: old,
+    });
+
+    const records = [
+      ['agent_actions', actionId], ['action_receipts', receiptId],
+      ['audit_log', auditId], ['agent_mcp_call_audit', toolAuditId],
+    ] as const;
+    const readRecords = async () => {
+      const rows = [];
+      for (const [table, id] of records) {
+        const [row] = await q(`SELECT * FROM ${table} WHERE id = $1 AND org_id = $2`, [id, fx.orgId]);
+        assert.ok(row, table);
+        rows.push(row);
+      }
+      return rows;
+    };
+    const beforeRun = await readRecords();
+    assert.equal(await there('notifications', oldNoticeId), true);
+    await run();
+    assert.equal(await there('notifications', oldNoticeId), false, 'the old read notice was removed');
+    assert.deepEqual(await readRecords(), beforeRun);
+  } finally {
+    // Remove child receipt before parent action so later tests that clear agent_actions do not hit action_receipts FK.
+    for (const [table, id] of [
+      ['action_receipts', receiptId],
+      ['agent_actions', actionId],
+      ['audit_log', auditId],
+      ['agent_mcp_call_audit', toolAuditId],
+      ['notifications', oldNoticeId],
+    ]) {
+      if (id) await q(`DELETE FROM ${table} WHERE id = $1`, [id]);
+    }
+  }
+});
+
 test('on 29 February, 12 months ago is 28 February, not 1 March', { skip }, async () => {
   const notice = (at: string) => add('notifications', { org_id: fx.orgId, user_id: ann, type: 'system', title: 'Old', is_read: true, created_at: at, updated_at: at });
   const [gone, kept] = [await notice('2023-02-28 04:59:00'), await notice('2023-03-01 00:30:00')];
