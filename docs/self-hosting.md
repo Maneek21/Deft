@@ -45,7 +45,7 @@ Git Bash, run `export MSYS_NO_PATHCONV=1` before the backup and restore commands
 
 For the independently sideloaded Email developer preview, use a Host
 built with the **apps-developer-preview** browser profile, such as
-`v0.3.0-preview.183`; its `browser-feature-evidence.json` lists the profile. Follow the independent
+`v0.3.0-preview.184`; its `browser-feature-evidence.json` lists the profile. Follow the independent
 [Email setup guide](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md)
 and the `compatibility.json` attached to the Email release being installed
 for the exact Host version and image digest, schema version, sealed Kit downloads, HTTPS/OAuth and
@@ -59,7 +59,7 @@ required. Keep only one active Host when operating the small demo database;
 overlapping Host processes consume separate connection pools.
 
 For a fresh evaluation, follow the [README quick start](../README.md#quick-start-with-docker),
-which pins `v0.3.0-preview.183` and its image digest. Use that release's own Compose
+which pins `v0.3.0-preview.184` and its image digest. Use that release's own Compose
 files and environment template together; this source checkout can differ from
 the published image. The source-build instructions below are for contributors.
 Tagged preview releases publish an amd64 image to
@@ -80,7 +80,7 @@ runs in production mode even on localhost. Set the image in `.env` to match
 the release you downloaded. The image tag has no leading `v`.
 
 ```bash
-DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.183
+DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.184
 ```
 
 For another host or port, set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`,
@@ -1460,6 +1460,22 @@ configuration backups for recovery.
 
 ## Upgrading
 
+### Moving from 183 to 184
+
+184 has one database upgrade, which adds two indexes and changes nothing that is stored.
+Make a backup, stop the old app and follow the [upgrade procedure](#upgrade-procedure).
+It usually takes seconds. Allow more time on a large installation. If it was stopped in
+the middle, run it again. Check that `/health` reports `0.3.0-preview.184` as the release
+and for both `schema_head` and `schema_applied`. Reload open pages afterwards.
+
+If you have an API client that reads `GET /api/inbox` page by page, let it send
+`next_cursor` back exactly as it came.
+
+**Going back to 183.** Stop 184, set `DEFT_IMAGE` to the 183 image digest you used
+before, and start it with the same database and uploads. Don't run the upgrade command of
+183: it refuses, because the database is newer. Keep a fresh backup, as before every
+change of version.
+
 ### Moving from 182 to 183
 
 183 has no database upgrade of its own. Follow the [upgrade procedure](#upgrade-procedure)
@@ -1519,7 +1535,7 @@ Stop the old app before you run `pnpm db:upgrade`, and start the new one after
 it. The upgrades only add tables, columns and indexes. Check that `/health`
 reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
 `schema_head` and `schema_applied`. If you go straight to a newer one, it reports that
-release, and `0.3.0-preview.182` for both.
+release, and `0.3.0-preview.184` for both.
 
 - The first start ends agent keys, live connections and webhooks made by
   somebody who is no longer a member: removed, or now a guest. An agent that
