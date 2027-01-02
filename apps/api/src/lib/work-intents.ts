@@ -160,25 +160,40 @@ export async function markWorkIntentsExpiredForActions(params: {
   if (candidates.size === 0) return 0;
 
   const reason = params.reason?.slice(0, 2000) ?? 'Approval expired';
-  let count = 0;
-  for (const { workIntentId, actionId } of candidates.values()) {
-    const updated = await executor
-      .update(workIntents)
-      .set({
-        status: 'expired',
-        converted_action_id: actionId,
-        failure_reason: reason,
-      })
-      .where(and(
-        eq(workIntents.org_id, params.orgId),
-        eq(workIntents.status, 'proposed'),
-        eq(workIntents.id, workIntentId),
-        isCaptureActionForIntent(actionId, params.orgId),
-      ))
-      .returning({ id: workIntents.id });
-    count += updated.length;
-  }
-  return count;
+  // Preserve per-(intent, action) capture-action verification while collapsing
+  // all candidate checks and updates into a single SQL round trip.
+  const candidateRows = sql.join(
+    [...candidates.values()].map(({ workIntentId, actionId }) => sql`(${workIntentId}::text, ${actionId}::text)`),
+    sql`, `,
+  );
+  const matched = sql`(
+    SELECT DISTINCT ON (c.work_intent_id) c.work_intent_id, c.action_id
+    FROM (VALUES ${candidateRows}) AS c(work_intent_id, action_id)
+    WHERE EXISTS (
+      SELECT 1
+      FROM agent_actions capture_action
+      WHERE capture_action.id = c.action_id
+        AND capture_action.org_id = ${params.orgId}
+        AND capture_action.source = 'defty_capture'
+        AND COALESCE(capture_action.params->>'work_intent_id', c.work_intent_id) = c.work_intent_id
+    )
+    ORDER BY c.work_intent_id, c.action_id
+  )`;
+  const updated = await executor
+    .update(workIntents)
+    .set({
+      status: 'expired',
+      converted_action_id: sql`matched.action_id`,
+      failure_reason: reason,
+    })
+    .from(sql`${matched} AS matched`)
+    .where(and(
+      eq(workIntents.org_id, params.orgId),
+      eq(workIntents.status, 'proposed'),
+      eq(workIntents.id, sql`matched.work_intent_id`),
+    ))
+    .returning({ id: workIntents.id });
+  return updated.length;
 }
 
 export async function markWorkIntentsExpiredByIds(params: {

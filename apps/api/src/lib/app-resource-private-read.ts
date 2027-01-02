@@ -164,21 +164,27 @@ export class AppResourcePrivateReadService {
       const metadata = this.#checkpoint(checkpoint);
       const items: PrivateResourceRecord[] = [];
       let nextCursor: string | null = null;
+      const envelopeBaseBytes = Buffer.byteLength(JSON.stringify({ items: [], next_cursor: null, checkpoint: metadata }), 'utf8');
+      let itemsBytes = 0;
       for (const [index, row] of rows.slice(0, limit).entries()) {
         const item = this.#record(row, authority);
+        const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8');
         const candidateCursor = index + 1 < rows.length ? this.#sealCursor({
           org_id: subject.data.org_id, resource_binding_id: authority.binding.id,
           checkpoint_id: checkpoint.id, generation: checkpoint.generation,
           cursor_sequence: checkpoint.cursor_sequence, after: row.id,
         }) : null;
-        const candidate = { items: [...items, item], next_cursor: candidateCursor, checkpoint: metadata };
-        if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') > APP_RESOURCE_PRIVATE_READ_LIMITS.response_bytes) {
+        // Replacing `null` (4 bytes) with JSON.stringify(candidateCursor) adds the exact serialized delta.
+        const cursorDelta = candidateCursor === null ? 0 : Buffer.byteLength(JSON.stringify(candidateCursor), 'utf8') - 4;
+        const nextItemsBytes = itemsBytes + (items.length > 0 ? 1 : 0) + itemBytes;
+        if (envelopeBaseBytes + nextItemsBytes + cursorDelta > APP_RESOURCE_PRIVATE_READ_LIMITS.response_bytes) {
           if (items.length === 0) throw unavailable();
           // The preceding cursor already points to the last returned row; the
           // oversized candidate will be considered first on the next page.
           break;
         }
         items.push(item);
+        itemsBytes = nextItemsBytes;
         nextCursor = candidateCursor;
       }
       return { items, next_cursor: nextCursor, checkpoint: metadata };

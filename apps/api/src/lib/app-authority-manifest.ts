@@ -1,7 +1,7 @@
 import { parseAttachmentAppManifest } from '@deft/app-kit/core';
 import { createAppAuthorityContentCache, type AppAuthorityContentScope } from './app-authority-content-cache.js';
 
-export const APP_AUTHORITY_MANIFEST_CACHE_ENTRIES = 8;
+export const APP_AUTHORITY_MANIFEST_CACHE_ENTRIES = 64;
 export const APP_AUTHORITY_MANIFEST_CACHE_KEY_BYTES = 2 * 1024 * 1024;
 
 /** Pure Host-owned parse reuse by organization, version and exact content.

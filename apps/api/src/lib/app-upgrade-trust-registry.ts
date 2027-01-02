@@ -153,27 +153,47 @@ function currentRegistryQuery(tx: UpgradeTx, entries: readonly Entry[]) {
 type RegistryRows = Awaited<ReturnType<ReturnType<typeof currentRegistryQuery>['full']>>;
 type RegistryHeader = Pick<RegistryRows[number], 'ordinal' | 'alias_total' | 'alias_org_id' |
   'alias_registration_id' | 'target_version_id' | 'metadata_fingerprint' | 'content_fingerprint'>;
-const currentContent = createAppAuthorityContentCache<RegistryRows>({ maxEntries: 8, maxBytes: 16 * 1024 * 1024 });
+const currentContent = createAppAuthorityContentCache<RegistryRows>({ maxEntries: 32, maxBytes: 16 * 1024 * 1024 });
 const contentMiss = Symbol('registry-content-miss');
-function contentIdentity(entries: readonly Entry[], rows: readonly RegistryHeader[]) {
+type OrgContentIdentity = { org: string; scope: { org_id: string; app_version_id: string }; evidence: unknown };
+function contentIdentityByOrg(entries: readonly Entry[], rows: readonly RegistryHeader[]): OrgContentIdentity[] | undefined {
   const orgs = new Set(entries.map(entry => entry.org_id));
-  if (orgs.size !== 1 || !rows.length || rows.length > 512) return;
-  const org = entries[0]!.org_id, versions = new Set<string>(), ordinals = new Set<number>(), aliases = new Set<string>();
+  if (!orgs.size || !rows.length || rows.length > 512) return;
+  const total = rows[0]!.alias_total;
+  if (total !== rows.length || total > 256) return;
+  const ordinals = new Set<number>();
+  const byOrg = new Map<string, RegistryHeader[]>();
   for (const row of rows) {
-    if (row.alias_org_id !== org || row.alias_total !== rows.length || row.alias_total > 256 || ordinals.has(row.ordinal)
+    if (!orgs.has(row.alias_org_id) || row.alias_total !== total || ordinals.has(row.ordinal)
       || ![row.content_fingerprint, row.metadata_fingerprint].every(value => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/u.test(value))) return;
-    // Both scalar IDs and all metadata bytes come from this statement snapshot.
-    // Full B still strictly parses scope/identity/proof fields before seeding.
-    const registration = id.safeParse(row.alias_registration_id), version = id.safeParse(row.target_version_id);
-    if (!registration.success || !version.success || aliases.has(registration.data)) return;
-    ordinals.add(row.ordinal); aliases.add(registration.data); versions.add(version.data);
+    ordinals.add(row.ordinal);
+    const bucket = byOrg.get(row.alias_org_id) ?? [];
+    bucket.push(row);
+    byOrg.set(row.alias_org_id, bucket);
   }
-  if (versions.size !== 1) return;
-  return { scope: { org_id: org, app_version_id: [...versions][0]! }, evidence: rows.map(row => ({
-    ordinal: row.ordinal, alias_total: row.alias_total, alias_org_id: row.alias_org_id,
-    alias_registration_id: row.alias_registration_id, target_version_id: row.target_version_id,
-    metadata_fingerprint: row.metadata_fingerprint, content_fingerprint: row.content_fingerprint,
-  })) };
+  const identities: OrgContentIdentity[] = [];
+  for (const [org, orgRows] of byOrg) {
+    const versions = new Set<string>(), aliases = new Set<string>();
+    for (const row of orgRows) {
+      // Both scalar IDs and all metadata bytes come from this statement snapshot.
+      // Full B still strictly parses scope/identity/proof fields before seeding.
+      const registration = id.safeParse(row.alias_registration_id), version = id.safeParse(row.target_version_id);
+      if (!registration.success || !version.success || aliases.has(registration.data)) return;
+      aliases.add(registration.data); versions.add(version.data);
+    }
+    if (versions.size !== 1) return;
+    const ordered = [...orgRows].sort((a, b) => String(a.alias_registration_id).localeCompare(String(b.alias_registration_id)));
+    identities.push({
+      org,
+      scope: { org_id: org, app_version_id: [...versions][0]! },
+      evidence: ordered.map(row => ({
+        alias_total: ordered.length, alias_org_id: row.alias_org_id,
+        alias_registration_id: row.alias_registration_id, target_version_id: row.target_version_id,
+        metadata_fingerprint: row.metadata_fingerprint, content_fingerprint: row.content_fingerprint,
+      })),
+    });
+  }
+  return identities;
 }
 /** Only installation-specific server-authored lineage may nominate a successor.
  * No endpoint, profile, credential, origin or epoch is inferred from app input.
@@ -183,15 +203,24 @@ export async function trustedUpgradeRegistryEntries(entries: readonly Entry[], t
   const read = async (tx: UpgradeTx) => {
     const query = currentRegistryQuery(tx, entries);
     let rows: RegistryRows | undefined, full = true;
-    if (new Set(entries.map(entry => entry.org_id)).size === 1) {
-      const probe = await query.probe(), identity = contentIdentity(entries, probe);
-      if (identity) try { rows = currentContent(identity.scope, identity.evidence, () => { throw contentMiss; }); full = false; }
-      catch (error) { if (error !== contentMiss) throw error; }
+    const probe = await query.probe(), probeIdentities = contentIdentityByOrg(entries, probe);
+    if (probeIdentities) {
+      try {
+        const merged: RegistryRows = [];
+        for (const identity of probeIdentities) {
+          const cached = currentContent(identity.scope, identity.evidence, () => { throw contentMiss; });
+          merged.push(...cached);
+        }
+        // Reassign unique sequential ordinals across merged per-org slices so
+        // grouping below never collides when multiple orgs share one call.
+        rows = merged.map((row, index) => ({ ...row, ordinal: index + 1, alias_total: merged.length }));
+        full = false;
+      } catch (error) { if (error !== contentMiss) throw error; }
     }
     // A miss discards ALL probe facts. Metadata, cardinality, nominations,
     // action pins, validation and cache evidence now come solely from full B.
     rows ??= await query.full();
-    const identity = full ? contentIdentity(entries, rows) : undefined;
+    const identities = full ? contentIdentityByOrg(entries, rows) : undefined;
     const groups = new Map<number, typeof rows>();
     for (const row of rows) {
       if (row.alias_total > 256) return [];
@@ -232,11 +261,15 @@ export async function trustedUpgradeRegistryEntries(entries: readonly Entry[], t
         output.push({ ...root, runtime_registration_id: alias.registration_id, runtime_epoch: alias.runtime_epoch });
       } catch { /* A failed trust proof never changes an explicitly enrolled entry. */ }
     }
-    // Store decoded content only after the complete full snapshot validates.
+    // Store decoded content per org only after the complete full snapshot validates.
     // Root/config matching and allowed outcomes are never retained. A hit still
     // runs every validator above, fresh action reads and all live boundaries.
-    if (identity && output.length > 0 && output.length === nominated.length && nominated.length === aliases.length)
-      currentContent(identity.scope, identity.evidence, () => rows!);
+    if (identities && output.length > 0 && output.length === nominated.length && nominated.length === aliases.length) {
+      for (const identity of identities) {
+        const orgRows = rows!.filter(row => row.alias_org_id === identity.org);
+        currentContent(identity.scope, identity.evidence, () => orgRows);
+      }
+    }
     return output;
   };
   return transaction ? read(transaction) : db.transaction(read);

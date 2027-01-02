@@ -9,7 +9,7 @@ import {
 } from '@deft/shared/modules';
 import { RESOURCE_CONTRACT_VERSIONS, type ResourceRefV1 } from '@deft/shared/resources';
 import {
-  getModuleInstallation, getModuleRecord, getModuleSchema, listModuleSummaries, queryModuleRecords,
+  getModuleInstallation, getModuleRecord, getModuleRecordIdentity, getModuleSchema, listModuleSummaries, queryModuleRecords,
   listIncomingModuleRecords, getModuleRelatedLatest, type ModuleInstallationView,
 } from './module-service.js';
 import { LISTED_LINK_NAMES, withModuleRecordLinks } from './resource-relation-service.js';
@@ -99,7 +99,7 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
     }
     case 'module_record_incoming': {
       const request = requests.module_record_incoming.parse(input);
-      const record = await getModuleRecord(actor, request.record_id);
+      const record = await getModuleRecordIdentity(actor, request.record_id);
       const page = await listIncomingModuleRecords(actor, request.record_id, { ...request, expectedInstallationId: record.installation_id });
       const result = results.module_record_incoming.parse({ items: await withModuleRecordLinks(actor, page.records, installationFor, LISTED_LINK_NAMES), next_cursor: page.next_cursor });
       if (page.records.length) await installationFor(record.module_id);
@@ -107,7 +107,7 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
     }
     case 'module_record_latest_related': {
       const request = requests.module_record_latest_related.parse(input);
-      const record = await getModuleRecord(actor, request.record_id);
+      const record = await getModuleRecordIdentity(actor, request.record_id);
       const result = results.module_record_latest_related.parse(await getModuleRelatedLatest(actor, request.record_id, record.installation_id));
       const installation = await installationFor(record.module_id);
       return { result, citations: result.summaries.flatMap((summary) => summary.latest ? [{

@@ -20,11 +20,16 @@ import {
 import { CapabilityProviderDiscoverySnapshotSchema } from '@deft/shared';
 import type { ModuleActor, ModuleSummary } from '@deft/shared/modules';
 import { db } from './db.js';
+import { createAppAuthorityContentCache } from './app-authority-content-cache.js';
 import { currentDailyUsage } from './agent-daily-limit.js';
 import { canonicalMcpToolName, isMcpToolEnabled } from './mcp-tool-identity.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
 
 const MAX_DISCOVERED_APPS = 25;
+const parsedAppDiscoveryManifestCache = createAppAuthorityContentCache<DeftAppManifest>({
+  maxEntries: 64,
+  maxBytes: 16 * 1024 * 1024,
+});
 
 export type AppDiscoveryEmployeeAuthority = Readonly<{
   id: string;
@@ -133,9 +138,12 @@ export type AppDiscoveryProjection = Readonly<{
   }>;
 }>;
 
-function parseManifest(value: unknown): DeftAppManifest | null {
-  const parsed = DeftAppManifestSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
+function parseManifest(value: unknown, scope: { org_id: string; app_version_id: string }): DeftAppManifest | null {
+  try {
+    return parsedAppDiscoveryManifestCache(scope, value, () => DeftAppManifestSchema.parse(value));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -156,7 +164,7 @@ export function projectAuthorizedAppDiscovery(
   ));
   for (const candidate of orderedCandidates) {
     if (candidate.org_id !== orgId) continue;
-    const manifest = parseManifest(candidate.manifest);
+    const manifest = parseManifest(candidate.manifest, { org_id: candidate.org_id, app_version_id: candidate.version_id });
     if (!manifest || manifest.id !== candidate.app_id || manifest.version !== candidate.version) continue;
 
     const dependencyByKey = new Map(candidate.dependency_locks.map((lock) => [lock.dependency_key, lock]));
@@ -465,23 +473,39 @@ export async function loadAuthorizedAppDiscovery(
       )).limit(1))[0] ?? null
     : null;
 
+  const connectionById = new Map(connections.map((row) => [row.id, row]));
+  const overridesByConnAndOp = new Map<string, Array<typeof overrides[number]>>();
+  for (const row of overrides) {
+    const key = `${row.mcp_connection_id}\0${canonicalMcpToolName(row.tool_name)}`;
+    const list = overridesByConnAndOp.get(key) ?? [];
+    list.push(row);
+    overridesByConnAndOp.set(key, list);
+  }
+  const snapshotByKey = new Map(snapshots.map((row) => [`${row.id}\0${row.provider_instance_id}`, row]));
+  const dependencyStateByKey = new Map(dependencyState.map((row) => [`${row.installation_id}\0${row.version_id}`, row]));
+  const locksByAppAndGrant = new Map<string, Array<typeof dependencyLocks[number]>>();
+  for (const lock of dependencyLocks) {
+    const key = `${lock.app_installation_id}\0${lock.grant_snapshot_id}`;
+    const list = locksByAppAndGrant.get(key) ?? [];
+    list.push(lock);
+    locksByAppAndGrant.set(key, list);
+  }
+  const bindingsByAppVersionGrant = new Map<string, Array<typeof actionBindings[number]>>();
+  for (const binding of actionBindings) {
+    const key = `${binding.app_installation_id}\0${binding.app_version_id}\0${binding.grant_snapshot_id}`;
+    const list = bindingsByAppVersionGrant.get(key) ?? [];
+    list.push(binding);
+    bindingsByAppVersionGrant.set(key, list);
+  }
+
   const candidates: AppDiscoveryCandidate[] = active.map((item) => {
-    const locks = dependencyLocks.filter((lock) => lock.app_installation_id === item.installation_id && lock.grant_snapshot_id === item.grant_snapshot_id);
+    const locks = item.grant_snapshot_id ? locksByAppAndGrant.get(`${item.installation_id}\0${item.grant_snapshot_id}`) ?? [] : [];
+    const itemBindings = item.grant_snapshot_id ? bindingsByAppVersionGrant.get(`${item.installation_id}\0${item.version_id}\0${item.grant_snapshot_id}`) ?? [] : [];
     const actionSetup: Record<string, boolean> = {};
-    for (const binding of actionBindings.filter((row) => (
-      row.app_installation_id === item.installation_id
-      && row.app_version_id === item.version_id
-      && row.grant_snapshot_id === item.grant_snapshot_id
-    ))) {
-      const connection = connections.find((row) => row.id === binding.mcp_connection_id);
-      const operationOverrides = overrides.filter((row) => (
-        row.mcp_connection_id === binding.mcp_connection_id
-        && canonicalMcpToolName(row.tool_name) === binding.operation_name
-      ));
-      const snapshot = snapshots.find((row) => (
-        row.id === binding.provider_snapshot_id
-        && row.provider_instance_id === binding.mcp_connection_id
-      ));
+    for (const binding of itemBindings) {
+      const connection = connectionById.get(binding.mcp_connection_id);
+      const operationOverrides = overridesByConnAndOp.get(`${binding.mcp_connection_id}\0${binding.operation_name}`) ?? [];
+      const snapshot = snapshotByKey.get(`${binding.provider_snapshot_id}\0${binding.mcp_connection_id}`);
       actionSetup[binding.action_key] = Boolean(
         connection?.is_active
         && connection.connection_error === null
@@ -503,10 +527,7 @@ export async function loadAuthorizedAppDiscovery(
         && item.grant_package_digest === item.package_digest,
       module_bindings: ownedBindings,
       dependency_locks: locks.map((lock) => {
-        const current = dependencyState.find((row) => (
-          row.installation_id === lock.dependency_installation_id
-          && row.version_id === lock.dependency_version_id
-        ));
+        const current = dependencyStateByKey.get(`${lock.dependency_installation_id}\0${lock.dependency_version_id}`);
         return {
           dependency_key: lock.dependency_key,
           dependency_installation_id: lock.dependency_installation_id,

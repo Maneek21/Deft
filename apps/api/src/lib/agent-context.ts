@@ -314,17 +314,6 @@ async function executeToolCallFor(
     };
   };
 
-  const {AGENT_TOOLS,CALENDAR_READ_TOOLS}=await import('./agent-tools.js');
-  if (!AGENT_TOOLS.some(tool=>tool.name===toolName) && !CALENDAR_READ_TOOLS.some(tool=>tool.name===toolName)) {
-    const {installedToolSchemas,executeInstalledTool}=await import('./app-installed-tool-discovery.js');
-    const caller={kind:'defty' as const,org_id:orgId,user_id:_userId,conversation_id:conversationId,employee_id:agentEmployeeId};
-    const installed=await installedToolSchemas(caller).catch(()=>[]);
-    if(installed.some(tool=>tool.name===toolName)) {
-      try{return {result:await executeInstalledTool(toolName,params,caller),citations:[]};}
-      catch{return {result:{error:'APP_INSTALLED_TOOL_UNAVAILABLE'},citations:[]};}
-    }
-  }
-
   if (isRuntimeWorkflowTool(toolName)) {
     try {
       await assertNobodyBehindAgent(orgId, _userId, agentEmployeeId);
@@ -344,6 +333,18 @@ async function executeToolCallFor(
     const {requestRuntimeActionForAgent}=await import('./app-experience-human-action-agent-tool.js');
     try{await assertNobodyBehindAgent(orgId,_userId,agentEmployeeId);return {result:await requestRuntimeActionForAgent(orgId,agentEmployeeId,params),citations:[]};}
     catch(error){return {result:{error:'Runtime action unavailable or requires different input.',code:error instanceof Error && 'code' in error?error.code:'APP_RUN_INPUT_INVALID'},citations:[]};}
+  }
+
+  const {AGENT_TOOLS,CALENDAR_READ_TOOLS}=await import('./agent-tools.js');
+  if (!AGENT_TOOLS.some(tool=>tool.name===toolName) && !CALENDAR_READ_TOOLS.some(tool=>tool.name===toolName)) {
+    const {tryExecuteInstalledTool}=await import('./app-installed-tool-discovery.js');
+    const caller={kind:'defty' as const,org_id:orgId,user_id:_userId,conversation_id:conversationId,employee_id:agentEmployeeId};
+    const outcome=await tryExecuteInstalledTool(toolName,params,caller);
+    if(outcome.matched) {
+      return 'error' in outcome
+        ? {result:{error:outcome.error},citations:[]}
+        : {result:outcome.result,citations:[]};
+    }
   }
 
   if (NATIVE_MENTION_PERSON_TOOL_SCHEMAS.some(tool => tool.name === toolName)) {

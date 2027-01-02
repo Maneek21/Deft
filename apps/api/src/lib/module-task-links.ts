@@ -24,7 +24,7 @@ import { db } from './db.js';
 import {
   assertAgentModuleMutationPolicyWithExecutor,
   getModuleInstallation,
-  getModuleRecord,
+  getModuleRecordIdentity,
   listModuleInstallations,
   requireModuleInstallationWriteAccessWithExecutor,
   type ModuleAgentWriteActionName,
@@ -379,7 +379,7 @@ export async function listModuleRecordTaskLinks(
     throw new ModuleError('Missing MCP scope: read:tasks', 'MODULE_ACCESS_DENIED', 403);
   }
   const installation = await getModuleInstallation(actor, { slug });
-  const record = await getModuleRecord(actor, recordId);
+  const record = await getModuleRecordIdentity(actor, recordId);
   if (record.installation_id !== installation.id) {
     throw new ModuleTaskLinkError('Record not found', 'MODULE_TASK_LINK_NOT_FOUND');
   }
@@ -464,6 +464,8 @@ export async function listModuleRecordNextTasks(actor: ModuleActor, slug: string
     eq(moduleRecords.org_id, actor.org_id), eq(moduleRecords.installation_id, installation.id),
     eq(moduleRecords.is_deleted, false), inArray(moduleRecords.id, recordIds),
   ));
+  if (liveRecords.length === 0) return { record_ids: [], links: [] };
+  const liveResourceIds = liveRecords.map((record) => formatModuleRecordResourceId(record.id));
   const rows = await db
     .selectDistinctOn([crossReferences.source_id], {
       record_id: moduleRecords.id,
@@ -503,6 +505,7 @@ export async function listModuleRecordNextTasks(actor: ModuleActor, slug: string
     .where(and(
       eq(crossReferences.org_id, actor.org_id),
       eq(crossReferences.source_type, MODULE_RECORD_SOURCE_TYPE),
+      inArray(crossReferences.source_id, liveResourceIds),
       inArray(moduleRecords.id, recordIds),
       sql`${tasks.status}::text not in ('done', 'cancelled', 'won', 'lost')`,
       visibleTaskCondition(userId),
